@@ -1494,7 +1494,11 @@ function Send-Rapport {
         run = $script:GS_Run; jeuOuvert = [bool]$st.JeuDebut
         # age du jeu mesure maintenant, sur ce PC : le bot en deduit l'heure de demarrage sans dependre de l'horloge du joueur
         jeuDepuisSec = $(if ($st.JeuDebut) { [int]((Get-Date) - $st.JeuDebut).TotalSeconds } else { $null })
-        cheats = @($sur | ForEach-Object { [ordered]@{ nom = $_.Cheat; endroits = [Math]::Max(1, $_.Lieux.Count); preuve = $_.Detail } })
+        cheats = @($sur | ForEach-Object { [ordered]@{
+            nom = $_.Cheat; endroits = [Math]::Max(1, $_.Lieux.Count); preuve = $_.Detail
+            # ou il a ete trouve : envoye au joueur en MP avec son ban (preuves)
+            lieux = @($_.Lieux | ForEach-Object { if ($_.Chemin) { "$($_.Texte) ($($_.Chemin))" } else { $_.Texte } })
+        } })
         alertes = @($script:GS_Tous | Where-Object { $_.Niveau -eq 'ROUGE' -and $sur -notcontains $_ } | Select-Object -First 10 | ForEach-Object Titre)
         aVerifier = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE' | Select-Object -First 10 | ForEach-Object Titre)
     }
