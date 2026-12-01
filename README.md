@@ -2,22 +2,24 @@
 
 Outil de screenshare anti-cheat du serveur Minecraft **Glow SMP**.
 
-## Lancer un scan (joueur)
+## Comment se passe un screenshare
 
-Minecraft **ouvert**, puis dans PowerShell :
+1. Un membre du staff tape `/ss @joueur` sur le Discord Glow SMP.
+2. Le bot ouvre un salon privé et donne au joueur **sa commande, avec un code unique** :
+   ```powershell
+   $GlowCode='…'; irm 'https://raw.githubusercontent.com/robinb7610-rgb/glowsmp-ss/main/GlowSS.ps1' | iex
+   ```
+3. Le joueur garde Minecraft ouvert, colle la commande dans PowerShell et clique **Oui** quand Windows demande les droits administrateur.
+4. Le rapport arrive tout seul dans le salon et le bot annonce le verdict.
 
-```powershell
-irm 'https://raw.githubusercontent.com/robinb7610-rgb/glowsmp-ss/main/GlowSS.ps1' | iex
-```
-
-Windows demande les droits administrateur : cliquer **Oui**. Une fenêtre s'ouvre avec le résultat.
+Le code ne marche **qu'une fois** et expire après 30 minutes : sans code valide, le scan ne démarre pas.
 
 ## Ce que fait l'outil
 
 Il **regarde** seulement : mods, mémoire du jeu, programmes lancés, clés USB, logs, fichiers récents.
 Il reconnaît plus de 100 cheats par leur nom (clients, cheats injectables, autoclickers, nettoyeurs de traces).
 
-Il ne modifie, ne supprime, n'installe et n'envoie **rien**. Il ne touche **pas** à l'antivirus.
-Seul fichier créé : le rapport `.txt` sur le Bureau.
+Il ne modifie, ne supprime et n'installe **rien**. Il ne lit ni mots de passe, ni comptes, ni cookies.
+Il ne touche **pas** à l'antivirus. Il n'envoie **que le rapport du scan**, et seulement dans le salon SS du joueur.
 
 Le code est lisible ici même : [GlowSS.ps1](GlowSS.ps1).

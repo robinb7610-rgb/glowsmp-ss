@@ -2,16 +2,16 @@
 #  GlowSS v2 - outil de screenshare Minecraft (LECTURE SEULE)
 #
 #  Lancement (PowerShell en administrateur, Minecraft OUVERT) :
-#    irm 'URL_RAW_DU_SCRIPT' | iex
+#    commande donnee par le bot Discord (/ss) : $GlowCode='...'; irm 'URL' | iex
 #
-#  Ce que fait l'outil : il REGARDE seulement (fichiers, registre, memoire du jeu)
-#  et affiche ce qui est suspect dans une fenetre.
+#  Ce que fait l'outil : il REGARDE seulement (fichiers, registre, memoire du jeu),
+#  affiche ce qui est suspect dans une fenetre et envoie le rapport dans le salon SS du joueur.
 #  Ce qu'il ne fait PAS :
 #    - il ne modifie, ne supprime, ne lance et n'installe RIEN
-#    - il n'envoie RIEN sur Internet
+#    - il n'envoie RIEN d'autre que le rapport, et seulement au salon SS (code unique du bot /ss)
 #    - il ne touche PAS a l'antivirus (ni lecture, ni exclusion, ni desactivation)
 #    - il ne lit ni mots de passe, ni tokens, ni cookies
-#  Seul fichier cree : le rapport .txt sur le Bureau.
+#  Fichiers crees : le rapport .txt sur le Bureau (+ une copie temporaire pour la relance admin, supprimee a la fin).
 #
 #  Garder ce fichier en UTF-8 SANS BOM (un BOM casse "irm | iex").
 # =====================================================================
@@ -19,6 +19,10 @@
 $GS_Version = '2.2'
 # Adresse "raw" GitHub de ce fichier : sert a se relancer tout seul en administrateur.
 $GS_Url = 'https://raw.githubusercontent.com/robinb7610-rgb/glowsmp-ss/main/GlowSS.ps1'
+# Code unique donne par le bot Discord (/ss) dans la commande : $GlowCode='...'; irm ... | iex
+# C'est la cle du salon SS du joueur : le rapport y est envoye, puis le bot detruit le code (une seule utilisation).
+$GS_Code = "$GlowCode".Trim()
+$GS_Webhook = $null
 
 # =====================================================================
 #  CODE DU SCAN (tourne en arriere-plan pendant que la fenetre s'affiche)
@@ -524,7 +528,7 @@ function Invoke-ScanSysteme {
     if ($up.TotalMinutes -lt 15) { Add-Res Systeme ORANGE 'PC redémarré il y a moins de 15 min' ('Démarré le ' + (Format-Date $os.LastBootUpTime) + ' : un redemarrage efface la mémoire et des traces.') }
     else { Add-Res Systeme INFO 'Démarrage du PC' ((Format-Date $os.LastBootUpTime) + ' (il y a ' + (Format-Duree $up) + ')') }
     Add-Res Systeme INFO 'Base de cheats' "$($GS_Sigs.Count) cheats connus, $($GS_MotifsTout.Count) traces recherchées."
-    Add-Res Systeme INFO 'Confidentialité' 'Lecture seule. Rien n''est envoyé. L''antivirus n''est pas touché.'
+    Add-Res Systeme INFO 'Confidentialité' 'Lecture seule. Seul ce rapport est envoyé, dans le salon SS du joueur. L''antivirus n''est pas touché.'
 }
 
 function Invoke-ScanTraces {
@@ -1119,7 +1123,7 @@ $GS_Xaml = @'
                   <TextBlock Text="LECTURE SEULE" Foreground="#3DD68C" FontSize="11" FontWeight="Bold" Margin="8,0,0,0"/>
                 </StackPanel>
                 <TextBlock TextWrapping="Wrap" Foreground="#9FB5A6" FontSize="11.5" Margin="0,6,0,0"
-                           Text="Rien n'est modifié, installé ni envoyé sur Internet. L'antivirus n'est pas touché. Seul le rapport .txt est créé sur le Bureau."/>
+                           Text="Rien n'est modifié, installé ni supprimé. Seul le rapport du scan est envoyé, uniquement dans ton salon SS. L'antivirus n'est pas touché."/>
               </StackPanel>
             </Border>
             <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
@@ -1463,8 +1467,45 @@ function Start-ScanUi {
     $script:GS_Timer.Start()
 }
 
+# Envoie le rapport (texte + resume JSON pour le bot) dans le salon SS du joueur, sans bloquer la fenetre.
+function Send-Rapport {
+    Add-Type -AssemblyName System.Net.Http
+    $st = $script:GS_Sync.Stats
+    $sur = @($script:GS_Tous | Where-Object { $_.Cheat -and $_.Cheat -notlike '*(nom)' -and $_.Niveau -eq 'ROUGE' })
+    $resume = [ordered]@{
+        version = $GS_Version; verdict = $script:GS_Verdict
+        rouge = @($script:GS_Tous | Where-Object Niveau -eq 'ROUGE').Count; orange = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE').Count
+        admin = [bool]$st.Admin; jeu = "$($st.Jeu)"; pc = "$env:COMPUTERNAME / $env:USERNAME"; duree = [int]((Get-Date) - $script:GS_Debut).TotalSeconds
+        cheats = @($sur | ForEach-Object { [ordered]@{ nom = $_.Cheat; endroits = [Math]::Max(1, $_.Lieux.Count); preuve = $_.Detail } })
+        alertes = @($script:GS_Tous | Where-Object { $_.Niveau -eq 'ROUGE' -and $sur -notcontains $_ } | Select-Object -First 10 | ForEach-Object Titre)
+        aVerifier = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE' | Select-Object -First 10 | ForEach-Object Titre)
+    }
+    $fichier = {
+        param([string]$Texte, [string]$Type)
+        $c = New-Object System.Net.Http.ByteArrayContent -ArgumentList (, [Text.Encoding]::UTF8.GetBytes($Texte))
+        $c.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("$Type; charset=utf-8")
+        $c
+    }
+    $mp = New-Object System.Net.Http.MultipartFormDataContent
+    $payload = [ordered]@{ username = 'Glow SMP SS'; content = "Rapport du scan : **$($script:GS_Verdict)**"; allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+    $mp.Add((New-Object System.Net.Http.StringContent($payload, [Text.Encoding]::UTF8, 'application/json')), 'payload_json')
+    $mp.Add((& $fichier (Get-Rapport) 'text/plain'), 'files[0]', 'rapport.txt')
+    $mp.Add((& $fichier ($resume | ConvertTo-Json -Depth 5) 'application/json'), 'files[1]', 'resultat.json')
+    $script:GS_Envoi = (New-Object System.Net.Http.HttpClient).PostAsync($script:GS_Webhook, $mp)
+    $script:GS_UI.TxtPied.Text = 'Envoi du rapport au staff Glow SMP...'
+}
+
 function Invoke-Tick {
     $ui = $script:GS_UI; $sync = $script:GS_Sync
+    if ($script:GS_Envoi -and $script:GS_Envoi.IsCompleted) {
+        $t = $script:GS_Envoi; $script:GS_Envoi = $null; $script:GS_Timer.Stop()
+        if ($t.Status -eq 'RanToCompletion' -and $t.Result.IsSuccessStatusCode) { $ui.TxtPied.Text = 'Rapport envoyé au staff Glow SMP (ton salon SS). Tu peux fermer cette fenêtre.'; $ui.TxtPied.Foreground = '#5BE3A0' }
+        else {
+            $err = $(if ($t.Status -eq 'RanToCompletion') { "erreur $([int]$t.Result.StatusCode) (code déjà utilisé ou expiré ?)" } else { $t.Exception.InnerException.Message })
+            $ui.TxtPied.Text = "Rapport NON envoyé : $err. Clique sur « Copier pour analyse » et colle-le dans ton salon SS."; $ui.TxtPied.Foreground = '#FF7A7E'
+        }
+        return
+    }
     $o = $null; $neuf = $false
     while ($sync.Queue.TryDequeue([ref]$o)) { Add-Ligne $o; $neuf = $true }
     $pct = [Math]::Min(100, $sync.Pct)
@@ -1474,7 +1515,7 @@ function Invoke-Tick {
     $ui.TxtStatut.Text = $sync.Etape
     if ($neuf) { Update-Interface }
     if ($sync.Fini -and -not $script:GS_Fini) {
-        $script:GS_Fini = $true; $script:GS_Timer.Stop()
+        $script:GS_Fini = $true
         $r = @($script:GS_Tous | Where-Object Niveau -eq 'ROUGE').Count; $or = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE').Count
         if ($r) { $script:GS_Verdict = 'SUSPECT'; Set-Verdict 'SUSPECT' '#FF5A5F' 0xE7BA "$r alerte(s) et $or point(s) à vérifier : triche probable, regarde le détail ci-dessous." }
         elseif ($or) { $script:GS_Verdict = 'À VÉRIFIER'; Set-Verdict 'À VÉRIFIER' '#FFB020' 0xE9CE "$or point(s) à voir avec le joueur, rien de certain." }
@@ -1487,6 +1528,9 @@ function Invoke-Tick {
         try { $script:GS_Ps.Runspace.Dispose(); $script:GS_Ps.Dispose() } catch { }
         $script:GS_Force = $true
         Update-Interface
+        # le minuteur continue tant que l'envoi au salon SS n'est pas termine
+        if ($script:GS_Webhook) { try { Send-Rapport } catch { $script:GS_Timer.Stop(); $ui.TxtPied.Text = "Rapport NON envoyé : $($_.Exception.Message)" } }
+        else { $script:GS_Timer.Stop() }
     }
 }
 
@@ -1518,6 +1562,7 @@ function Start-Interface {
     $script:GS_UI = $ui
     $ui.TxtMachine.Text = "$env:COMPUTERNAME / $env:USERNAME"
     $ui.TxtVersion.Text = "v$GS_Version"
+    if ($script:GS_Webhook) { $ui.BtnRelancer.Visibility = 'Collapsed' } # code a usage unique : un nouveau scan se demande au staff
     $script:GS_Timer = New-Object Windows.Threading.DispatcherTimer
     $script:GS_Timer.Interval = [TimeSpan]::FromMilliseconds(200)
     $script:GS_Timer.Add_Tick({ Invoke-Tick })
@@ -1555,7 +1600,8 @@ function Start-EnAdmin {
         if ($PSCommandPath) { $code = [IO.File]::ReadAllText($PSCommandPath, [Text.Encoding]::UTF8) }
         else { $code = Invoke-RestMethod $GS_Url -ErrorAction Stop }
         $fichier = Join-Path $env:TEMP 'GlowSMP-SS.ps1'
-        if ($PSCommandPath -ne $fichier) { [IO.File]::WriteAllText($fichier, $code, (New-Object Text.UTF8Encoding $true)) }
+        if ($GS_Code) { $code = "`$GlowCode = '$GS_Code'`r`n" + $code } # le code unique suit dans la fenetre admin
+        [IO.File]::WriteAllText($fichier, $code, (New-Object Text.UTF8Encoding $true))
         Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $fichier + '"') -ErrorAction Stop
         Write-Host '  Le scan s''ouvre dans une nouvelle fenetre. Tu peux fermer celle-ci.' -ForegroundColor Green
         return $true
@@ -1565,7 +1611,26 @@ function Start-EnAdmin {
     }
 }
 
-if (-not (Start-EnAdmin)) {
+# Le scan ne se lance qu'avec un code valide donne par le bot (/ss) : personne ne peut reutiliser une vieille commande.
+function Test-CodeSS {
+    $ok = $false
+    if ($GS_Code -notmatch '^\d{15,22}/[\w-]{40,100}$') {
+        Write-Host ''
+        Write-Host '  Ce scan se lance uniquement avec la commande donnée par le staff Glow SMP.' -ForegroundColor Yellow
+        Write-Host '  Demande un /ss au staff sur Discord : tu recevras ta commande avec un code unique.' -ForegroundColor Yellow
+    } else {
+        $script:GS_Webhook = 'https://discord.com/api/webhooks/' + $GS_Code
+        try { [void](Invoke-RestMethod $script:GS_Webhook -TimeoutSec 20 -ErrorAction Stop); $ok = $true }
+        catch {
+            Write-Host ''
+            Write-Host '  Code invalide, expiré ou déjà utilisé : demande un nouveau scan au staff Glow SMP.' -ForegroundColor Red
+        }
+    }
+    if (-not $ok -and $PSCommandPath) { Start-Sleep 10 } # fenetre admin : laisser le temps de lire
+    $ok
+}
+
+if ((Test-CodeSS) -and -not (Start-EnAdmin)) {
     try { Start-Interface }
     catch {
         Write-Host "Fenetre impossible ($($_.Exception.Message)) : resultats dans la console." -ForegroundColor Yellow
