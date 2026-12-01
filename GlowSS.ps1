@@ -16,7 +16,7 @@
 #  Garder ce fichier en UTF-8 SANS BOM (un BOM casse "irm | iex").
 # =====================================================================
 
-$GS_Version = '2.1'
+$GS_Version = '2.2'
 # Adresse "raw" GitHub de ce fichier : sert a se relancer tout seul en administrateur.
 $GS_Url = 'https://raw.githubusercontent.com/robinb7610-rgb/glowsmp-ss/main/GlowSS.ps1'
 
@@ -188,7 +188,7 @@ $GS_RegexModule    = '(?i)(^|/)(KillAura|TriggerBot|AimAssist|AimBot|AutoClicker
 $GS_RegexStructure = '(?i)/modules?/(combat|movement|render|player|misc|world|exploit|ghost)/'
 $GS_RegexNom       = '(?i)(cheat|hack|inject|ghost.?client|kill.?aura|trigger.?bot|aim.?assist|self.?destruct|bypass)'
 $GS_RegexExec      = '(?i)\.(exe|jar|dll|bat|cmd|ps1|vbs|ahk)$'
-$GS_RegexDllOk     = '(?i)(lwjgl|glfw|openal|jemalloc|jnidispatch|jna|jinput|sqlite|zstd|netty|lz4|discord|nvidia|nvd3d|nvogl|nvldumd|nvapi|nvgpucomp|graphics-hook|obs|steam|gameoverlay|overwolf|rtss|medal|amd|atio|atig|igd|intel|razer|mumble|vulkan|afterburner|nahimic|(opus|rnnoise|speex|lame)4j)'
+$GS_RegexDllOk     = '(?i)(lwjgl|glfw|openal|jemalloc|freetype|harfbuzz|tinyfd|shaderc|spvc|meshoptimizer|jnidispatch|jna|jinput|sqlite|zstd|netty|lz4|discord|nvidia|nvd3d|nvogl|nvldumd|nvapi|nvgpucomp|graphics-hook|obs|steam|gameoverlay|overwolf|rtss|medal|amd|atio|atig|igd|intel|razer|mumble|vulkan|afterburner|nahimic|(opus|rnnoise|speex|lame)4j)'
 $GS_RegexJeu       = '(?i)minecraft|fabric|forge|quilt|lunar|feather|badlion|labymod'
 $GS_RegexTheseus   = '(?i)\\Temp\\\.tmp\w+\\theseus\.jar$'
 $GS_RegexSouris    = '(?i)^(lghub|lghub_agent|razer.*|rzsynapse.*|steelseriesgg|icue|bloody\d*|glorious.*|roccat.*)\.exe$'
@@ -667,18 +667,23 @@ function Invoke-ScanJeu {
         $nb = $GS_ChJeu.Memoire([int]$p.ProcessId, 32GB, 90, [ref]$lu, [ref]$err)
         if ($null -eq $nb) { Add-Res Jeu INFO 'Mémoire du jeu illisible' $err; continue }
         $tr = @(Get-Trouves $nb $GS_InfosJeu $GS_MotifsJeu)
+        $forts = @()
         foreach ($x in $tr) {
-            $fort = @($x.Bruts | Where-Object { $_ -match '[/$]|mixins|\.json|[^\x20-\x7E]' }).Count -gt 0
-            Add-Cheat Jeu $x 'chargé dans la mémoire du jeu' '' " | $t" -Faible:(-not $fort)
+            # preuve forte = chemin de classe / fichier de config du cheat. Une simple mention (nom, site) peut venir du chat ou d'OpSec.
+            if (@($x.Bruts | Where-Object { $_ -match '[/$]|mixins|\.json|[^\x20-\x7E]' }).Count) { $forts += $x; Add-Cheat Jeu $x 'chargé dans la mémoire du jeu' '' " | $t" }
+            else { Add-Res Jeu INFO "Simple mention de $($x.Sig.Nom) en mémoire (ignorée)" ('preuves : ' + ($x.Preuves -join ', ') + ' | normal avec OpSec ou si quelqu''un en parle dans le chat') }
         }
+        $tr = $forts
         $str = @(); $mots = @()
         for ($i = 0; $i -lt $nb.Length; $i++) {
             if (-not $nb[$i]) { continue }
             if ($GS_InfosJeu[$i].Genre -eq 'struct') { $str += "$($GS_MotifsJeu[$i]) (x$($nb[$i]))" }
             if ($GS_InfosJeu[$i].Genre -eq 'mot') { $mots += "$($GS_MotifsJeu[$i]) (x$($nb[$i]))" }
         }
-        if ($str.Count) { Add-Res Jeu ROUGE 'Classes rangées comme un client de triche en mémoire' (($str -join ', ') + " | $t") }
-        if ($mots.Count) { Add-Res Jeu $(if ($mots.Count -ge 3 -or $str.Count -or $tr.Count) { 'ROUGE' } else { 'ORANGE' }) "Noms de modules de triche en mémoire : $($mots.Count)" (($mots -join ', ') + ' | 1 ou 2 mots seuls peuvent venir du chat') }
+        # cheat deja identifie : les noms de modules ne font que le confirmer (pas de doublon dans les alertes)
+        $confirme = $(if ($tr.Count) { ' | confirme ' + (($tr | ForEach-Object { $_.Sig.Nom }) -join ', ') })
+        if ($str.Count) { Add-Res Jeu $(if ($tr.Count) { 'INFO' } else { 'ROUGE' }) 'Classes rangées comme un client de triche en mémoire' (($str -join ', ') + $confirme + " | $t") }
+        if ($mots.Count) { Add-Res Jeu $(if ($tr.Count) { 'INFO' } elseif ($mots.Count -ge 3 -or $str.Count) { 'ROUGE' } else { 'ORANGE' }) "Noms de modules de triche en mémoire : $($mots.Count)" (($mots -join ', ') + $(if ($confirme) { $confirme } else { ' | 1 ou 2 mots seuls peuvent venir du chat' })) }
         $partiel = $(if ($err) { " (partiel : $err)" } else { '' })
         if (-not ($tr.Count -or $str.Count -or $mots.Count)) { Add-Res Jeu OK ('Mémoire du jeu : {0:N1} Go lus, aucun cheat{1}' -f ($lu / 1GB), $partiel) }
         else { Add-Res Jeu INFO ('Mémoire du jeu : {0:N1} Go lus{1}' -f ($lu / 1GB), $partiel) }
@@ -922,228 +927,430 @@ $GS_Cats = [ordered]@{
     Jeu = 'Minecraft / injection'; Mods = 'Mods'; Logs = 'Logs du jeu'; Programmes = 'Programmes'
     Macros = 'Macros / autoclick'; Usb = 'USB'; Fichiers = 'Fichiers / corbeille'
 }
+$GS_Icones = @{ Resume = 0xE80F; Cheats = 0xEA18; Systeme = 0xE770; Traces = 0xE74D; Jeu = 0xE7FC; Mods = 0xE7B8; Logs = 0xE8A5; Programmes = 0xE71D; Macros = 0xE962; Usb = 0xE88E; Fichiers = 0xE8B7 }
 $GS_Rang = @{ ROUGE = 0; ORANGE = 1; INFO = 2; OK = 3 }
-$GS_Couleurs = @{ ROUGE = '#F2545B'; ORANGE = '#F5A524'; OK = '#3DD68C'; INFO = '#6B7280' }
+$GS_Couleurs = @{ ROUGE = '#FF5A5F'; ORANGE = '#FFB020'; OK = '#3DD68C'; INFO = '#8A8174' }
+$GS_Fonds = @{ ROUGE = '#2EFF5A5F'; ORANGE = '#2EFFB020'; OK = '#263DD68C'; INFO = '#1FFFFFFF' }
 $GS_NivTexte = @{ ROUGE = 'ALERTE'; ORANGE = 'À VÉRIFIER'; OK = 'OK'; INFO = 'INFO' }
 
 $GS_Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Glow SMP SS - screenshare anti-cheat" Width="1320" Height="830" MinWidth="1000" MinHeight="600"
-        WindowStartupLocation="CenterScreen" Background="#0F0D0A" Foreground="#F2EDE4" FontFamily="Segoe UI">
+        Title="Glow SMP SS" Width="1380" Height="870" MinWidth="1100" MinHeight="640"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanResize"
+        Background="#0E0C09" Foreground="#F2EDE4" FontFamily="Segoe UI" UseLayoutRounding="True">
+  <WindowChrome.WindowChrome>
+    <WindowChrome CaptionHeight="64" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+  </WindowChrome.WindowChrome>
   <Window.Resources>
     <Style TargetType="Button">
       <Setter Property="Foreground" Value="#F2EDE4"/>
-      <Setter Property="Background" Value="#231E16"/>
-      <Setter Property="BorderBrush" Value="#3B3326"/>
-      <Setter Property="Padding" Value="15,7"/>
-      <Setter Property="Margin" Value="8,0,0,0"/>
+      <Setter Property="Background" Value="#1D1912"/>
+      <Setter Property="BorderBrush" Value="#3A3122"/>
+      <Setter Property="Padding" Value="16,9"/>
+      <Setter Property="Margin" Value="0,0,0,8"/>
       <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="9" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#FFC83D"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.45"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="BtnFenetre" TargetType="Button">
+      <Setter Property="Foreground" Value="#BDB3A2"/>
+      <Setter Property="Width" Value="48"/>
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#2C251A"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="BtnFermer" TargetType="Button" BasedOn="{StaticResource BtnFenetre}">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#E81123"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
     <Style x:Key="Etiquette" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="#9C9384"/>
+      <Setter Property="Foreground" Value="#8A8174"/>
       <Setter Property="FontSize" Value="10.5"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+    </Style>
+    <Style x:Key="Icone" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="Puce" TargetType="Border">
+      <Setter Property="Background" Value="#1AFFFFFF"/>
+      <Setter Property="BorderBrush" Value="#22FFFFFF"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="15"/>
+      <Setter Property="Padding" Value="12,5"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
     </Style>
     <Style x:Key="Carte" TargetType="Border">
-      <Setter Property="Background" Value="#1A1610"/>
-      <Setter Property="BorderBrush" Value="#2E271C"/>
+      <Setter Property="Background" Value="#16120D"/>
+      <Setter Property="BorderBrush" Value="#2A2319"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="8"/>
-      <Setter Property="Padding" Value="16,12"/>
-      <Setter Property="Margin" Value="0,0,10,0"/>
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="Padding" Value="16,14"/>
+      <Setter Property="Margin" Value="0,0,12,0"/>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="9"/>
+      <Setter Property="MinWidth" Value="9"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border x:Name="T" Background="#3E3424" CornerRadius="4" Margin="2,0,2,0"/>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="T" Property="Background" Value="#FFC83D"/></Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
   </Window.Resources>
-  <Grid>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="235"/><ColumnDefinition/></Grid.ColumnDefinitions>
 
-    <Border Background="#14110D" BorderBrush="#2E271C" BorderThickness="0,0,1,0">
-      <DockPanel>
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="18,18,18,14">
-          <Viewbox Width="46" Height="46" Margin="0,0,10,0">
-            <Canvas Width="100" Height="100">
-              <Canvas.Effect><DropShadowEffect Color="#FFC83D" BlurRadius="22" ShadowDepth="0" Opacity="0.75"/></Canvas.Effect>
-              <Polygon Points="18,8 82,8 89,64 11,64" Fill="#FFE97A"/>
-              <Polygon Points="18,8 52,8 13,50" Fill="#FFF6C4" Opacity="0.75"/>
-              <Polygon Points="11,64 89,64 80,80 20,80" Fill="#F7941D"/>
-              <Polygon Points="20,80 80,80 76,88 24,88" Fill="#E05A23"/>
-              <Rectangle Canvas.Left="31" Canvas.Top="28" Width="9" Height="14" Fill="#5A3A12"/>
-              <Rectangle Canvas.Left="35" Canvas.Top="28" Width="5" Height="6" Fill="#FFFFFF"/>
-              <Rectangle Canvas.Left="60" Canvas.Top="28" Width="9" Height="14" Fill="#9C7A3A"/>
-              <Rectangle Canvas.Left="64" Canvas.Top="28" Width="5" Height="6" Fill="#FFFFFF"/>
-              <Rectangle Canvas.Left="40" Canvas.Top="46" Width="5" Height="5" Fill="#9C7A3A"/>
-              <Rectangle Canvas.Left="55" Canvas.Top="46" Width="5" Height="5" Fill="#9C7A3A"/>
-              <Rectangle Canvas.Left="44" Canvas.Top="50" Width="12" Height="5" Fill="#9C7A3A"/>
-            </Canvas>
-          </Viewbox>
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock FontSize="22" FontWeight="Black"><Run Text="GLOW" Foreground="#FFD54A"/><Run Text=" SMP" Foreground="#F2EDE4"/></TextBlock>
-            <TextBlock Text="SCREENSHARE  ANTI-CHEAT" Style="{StaticResource Etiquette}" Foreground="#F7941D" Margin="1,1,0,0"/>
-          </StackPanel>
-        </StackPanel>
-        <Border DockPanel.Dock="Bottom" Margin="16" Padding="12" Background="#1C1812" CornerRadius="8">
-          <StackPanel>
-            <TextBlock Text="LECTURE SEULE" Style="{StaticResource Etiquette}" Foreground="#3DD68C"/>
-            <TextBlock TextWrapping="Wrap" Foreground="#9C9384" FontSize="11.5" Margin="0,5,0,0"
-                       Text="Rien n'est modifié, supprimé, installé ni envoyé sur Internet. L'antivirus n'est pas touché. Seul le rapport .txt est créé sur le Bureau."/>
-          </StackPanel>
-        </Border>
-        <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
-          <ListBox.ItemContainerStyle>
-            <Style TargetType="ListBoxItem">
-              <Setter Property="Cursor" Value="Hand"/>
-              <Setter Property="Template">
-                <Setter.Value>
-                  <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="Bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="3,0,0,0" Padding="19,9,18,9">
-                      <ContentPresenter/>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1F1A13"/></Trigger>
-                      <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="#262014"/><Setter TargetName="Bd" Property="BorderBrush" Value="#FFC83D"/></Trigger>
-                    </ControlTemplate.Triggers>
-                  </ControlTemplate>
-                </Setter.Value>
-              </Setter>
-            </Style>
-          </ListBox.ItemContainerStyle>
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding Nom}" Foreground="{Binding Couleur}" FontSize="13.5"/>
-                <TextBlock Grid.Column="1" Text="{Binding Rouge}" Foreground="#F2545B" FontFamily="Consolas" FontWeight="Bold" Margin="8,0,0,0"/>
-                <TextBlock Grid.Column="2" Text="{Binding Orange}" Foreground="#F5A524" FontFamily="Consolas" FontWeight="Bold" Margin="8,0,0,0"/>
-              </Grid>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-      </DockPanel>
-    </Border>
+  <Border x:Name="Racine" BorderBrush="#3A3020" BorderThickness="1" Background="#0E0C09">
+    <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/></Grid.RowDefinitions>
 
-    <Grid Grid.Column="1">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-        <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
-      </Grid.RowDefinitions>
-
-      <Border Background="#14110D" BorderBrush="#2E271C" BorderThickness="0,0,0,1">
-        <Grid Margin="24,14,0,14">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="420"/>
-          </Grid.ColumnDefinitions>
-          <StackPanel Margin="0,0,34,0"><TextBlock Text="MACHINE / SESSION" Style="{StaticResource Etiquette}"/><TextBlock x:Name="TxtMachine" FontFamily="Consolas" Margin="0,4,0,0"/></StackPanel>
-          <StackPanel Grid.Column="1" Margin="0,0,34,0"><TextBlock Text="DROITS" Style="{StaticResource Etiquette}"/><TextBlock x:Name="TxtDroits" FontFamily="Consolas" Margin="0,4,0,0" Text="..."/></StackPanel>
-          <StackPanel Grid.Column="2" Margin="0,0,34,0"><TextBlock Text="MINECRAFT" Style="{StaticResource Etiquette}"/><TextBlock x:Name="TxtJeu" FontFamily="Consolas" Margin="0,4,0,0" Text="..."/></StackPanel>
-          <StackPanel Grid.Column="3" Margin="0,0,34,0"><TextBlock Text="VERSION" Style="{StaticResource Etiquette}"/><TextBlock x:Name="TxtVersion" FontFamily="Consolas" Margin="0,4,0,0"/></StackPanel>
-          <Border x:Name="BoxVerdict" Grid.Column="5" BorderThickness="3,0,0,0" BorderBrush="#FFC83D" Padding="18,0,18,0" Margin="0,-14,0,-14" Background="#1B1711">
-            <StackPanel VerticalAlignment="Center">
-              <TextBlock Text="VERDICT" Style="{StaticResource Etiquette}"/>
-              <TextBlock x:Name="TxtVerdict" Text="SCAN EN COURS" FontSize="19" FontWeight="Bold" Foreground="#FFD54A" Margin="0,2,0,0"/>
-              <TextBlock x:Name="TxtVerdictDetail" Text="Garde Minecraft ouvert pendant tout le scan." Foreground="#ABA293" FontSize="12" TextWrapping="Wrap"/>
+      <!-- EN-TETE -->
+      <Border>
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+            <GradientStop Color="#4A2E06" Offset="0"/><GradientStop Color="#22180A" Offset="0.35"/><GradientStop Color="#120F0B" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <StackPanel Orientation="Horizontal" Margin="18,0,0,0" VerticalAlignment="Center">
+            <Viewbox Width="40" Height="40">
+              <Canvas Width="100" Height="100">
+                <Canvas.Effect><DropShadowEffect Color="#FFC83D" BlurRadius="26" ShadowDepth="0" Opacity="0.8"/></Canvas.Effect>
+                <Polygon Points="18,8 82,8 89,64 11,64" Fill="#FFE97A"/>
+                <Polygon Points="18,8 52,8 13,50" Fill="#FFF6C4" Opacity="0.75"/>
+                <Polygon Points="11,64 89,64 80,80 20,80" Fill="#F7941D"/>
+                <Polygon Points="20,80 80,80 76,88 24,88" Fill="#E05A23"/>
+                <Rectangle Canvas.Left="31" Canvas.Top="28" Width="9" Height="14" Fill="#5A3A12"/>
+                <Rectangle Canvas.Left="35" Canvas.Top="28" Width="5" Height="6" Fill="#FFFFFF"/>
+                <Rectangle Canvas.Left="60" Canvas.Top="28" Width="9" Height="14" Fill="#9C7A3A"/>
+                <Rectangle Canvas.Left="64" Canvas.Top="28" Width="5" Height="6" Fill="#FFFFFF"/>
+                <Rectangle Canvas.Left="40" Canvas.Top="46" Width="5" Height="5" Fill="#9C7A3A"/>
+                <Rectangle Canvas.Left="55" Canvas.Top="46" Width="5" Height="5" Fill="#9C7A3A"/>
+                <Rectangle Canvas.Left="44" Canvas.Top="50" Width="12" Height="5" Fill="#9C7A3A"/>
+              </Canvas>
+            </Viewbox>
+            <StackPanel VerticalAlignment="Center" Margin="12,0,0,0">
+              <TextBlock FontSize="21" FontWeight="Black"><Run Text="GLOW" Foreground="#FFD54A"/><Run Text=" SMP" Foreground="#FFFFFF"/></TextBlock>
+              <TextBlock Text="SCREENSHARE  •  ANTI-CHEAT" Foreground="#F7941D" FontSize="9.5" FontWeight="Bold" Margin="1,0,0,0"/>
             </StackPanel>
-          </Border>
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <Border Style="{StaticResource Puce}"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icone}" Text="&#xE7F4;" Foreground="#FFC83D"/><TextBlock x:Name="TxtMachine" Margin="8,0,0,0" FontFamily="Consolas" FontSize="12"/></StackPanel></Border>
+            <Border Style="{StaticResource Puce}"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icone}" Text="&#xE72E;" Foreground="#FFC83D"/><TextBlock x:Name="TxtDroits" Margin="8,0,0,0" FontFamily="Consolas" FontSize="12" Text="..."/></StackPanel></Border>
+            <Border Style="{StaticResource Puce}"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icone}" Text="&#xE7FC;" Foreground="#FFC83D"/><TextBlock x:Name="TxtJeu" Margin="8,0,0,0" FontFamily="Consolas" FontSize="12" Text="Minecraft : ..."/></StackPanel></Border>
+            <Border Style="{StaticResource Puce}"><TextBlock x:Name="TxtVersion" FontFamily="Consolas" FontSize="12" Foreground="#BDB3A2"/></Border>
+          </StackPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+            <Button x:Name="BtnMin" Style="{StaticResource BtnFenetre}" Content="&#xE921;"/>
+            <Button x:Name="BtnMax" Style="{StaticResource BtnFenetre}" Content="&#xE922;"/>
+            <Button x:Name="BtnFermer" Style="{StaticResource BtnFermer}" Content="&#xE8BB;"/>
+          </StackPanel>
         </Grid>
       </Border>
+      <Border Height="2" VerticalAlignment="Bottom">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+            <GradientStop Color="#FFE97A" Offset="0"/><GradientStop Color="#F7941D" Offset="0.4"/><GradientStop Color="#00F7941D" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+      </Border>
 
-      <Grid Grid.Row="1" Margin="24,16,24,0">
-        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center" Margin="0,0,20,0">
-          <TextBlock x:Name="TxtStatut" FontFamily="Consolas" Foreground="#D9D1C3" Text="Démarrage..."/>
-          <Border x:Name="BarreFond" Height="3" Background="#2E271C" CornerRadius="2" Margin="0,8,0,0">
-            <Border x:Name="Barre" Height="3" Background="#FFC83D" CornerRadius="2" HorizontalAlignment="Left" Width="0"/>
-          </Border>
-        </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal">
-          <Button x:Name="BtnCopier" Content="Copier pour analyse" IsEnabled="False" ToolTip="Copie le rapport complet : colle-le à Claude ou au staff pour qu'ils vérifient."/>
-          <Button x:Name="BtnOuvrir" Content="Ouvrir le rapport" IsEnabled="False"/>
-          <Button x:Name="BtnRelancer" Content="Relancer le scan" Background="#FFC83D" Foreground="#1A1408" IsEnabled="False"/>
-        </StackPanel>
-      </Grid>
+      <!-- CORPS -->
+      <Grid Grid.Row="1">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="236"/><ColumnDefinition/></Grid.ColumnDefinitions>
 
-      <Grid Grid.Row="2" Margin="24,16,14,0">
-        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-        <Border Style="{StaticResource Carte}"><StackPanel><TextBlock Text="ALERTES" Style="{StaticResource Etiquette}"/><TextBlock x:Name="StatRouge" Text="0" FontSize="26" FontWeight="Bold" Foreground="#F2545B"/><TextBlock Text="triche quasi certaine" Foreground="#9C9384" FontSize="11.5"/></StackPanel></Border>
-        <Border Grid.Column="1" Style="{StaticResource Carte}"><StackPanel><TextBlock Text="À VÉRIFIER" Style="{StaticResource Etiquette}"/><TextBlock x:Name="StatOrange" Text="0" FontSize="26" FontWeight="Bold" Foreground="#F5A524"/><TextBlock Text="à voir avec le joueur" Foreground="#9C9384" FontSize="11.5"/></StackPanel></Border>
-        <Border Grid.Column="2" Style="{StaticResource Carte}"><StackPanel><TextBlock Text="CHEATS IDENTIFIÉS" Style="{StaticResource Etiquette}"/><TextBlock x:Name="StatCheats" Text="0" FontSize="26" FontWeight="Bold" Foreground="#FFD54A"/><TextBlock x:Name="StatCheatsNoms" Text="aucun" Foreground="#9C9384" FontSize="11.5" TextTrimming="CharacterEllipsis"/></StackPanel></Border>
-        <Border Grid.Column="3" Style="{StaticResource Carte}"><StackPanel><TextBlock Text="MODS ANALYSÉS" Style="{StaticResource Etiquette}"/><TextBlock x:Name="StatMods" Text="-" FontSize="26" FontWeight="Bold"/><TextBlock Text="jars ouverts et fouillés" Foreground="#9C9384" FontSize="11.5"/></StackPanel></Border>
-        <Border Grid.Column="4" Style="{StaticResource Carte}"><StackPanel><TextBlock Text="CLÉS USB" Style="{StaticResource Etiquette}"/><TextBlock x:Name="StatUsb" Text="-" FontSize="26" FontWeight="Bold"/><TextBlock Text="connues par Windows" Foreground="#9C9384" FontSize="11.5"/></StackPanel></Border>
-      </Grid>
-
-      <Grid Grid.Row="3" Margin="24,20,24,8">
-        <TextBlock x:Name="TxtVue" Text="POINTS À EXAMINER AVEC LE JOUEUR" FontWeight="Bold" FontSize="12.5"/>
-        <TextBlock x:Name="TxtNb" HorizontalAlignment="Right" Foreground="#9C9384" FontFamily="Consolas" FontSize="11.5"/>
-      </Grid>
-
-      <ListBox x:Name="Liste" Grid.Row="4" Margin="24,0,18,0" Background="Transparent" BorderThickness="0"
-               ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.ScrollUnit="Pixel" HorizontalContentAlignment="Stretch">
-        <ListBox.ItemContainerStyle>
-          <Style TargetType="ListBoxItem">
-            <Setter Property="Template">
-              <Setter.Value>
-                <ControlTemplate TargetType="ListBoxItem">
-                  <Border x:Name="Bd" Background="#1A1610" BorderBrush="#2A241A" BorderThickness="1" CornerRadius="7" Margin="0,0,6,6">
-                    <ContentPresenter/>
-                  </Border>
-                  <ControlTemplate.Triggers>
-                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1E1A14"/></Trigger>
-                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#6A5530"/></Trigger>
-                  </ControlTemplate.Triggers>
-                </ControlTemplate>
-              </Setter.Value>
-            </Setter>
-          </Style>
-        </ListBox.ItemContainerStyle>
-        <ListBox.ItemTemplate>
-          <DataTemplate>
-            <Grid>
-              <Grid.ColumnDefinitions><ColumnDefinition Width="4"/><ColumnDefinition Width="112"/><ColumnDefinition Width="160"/><ColumnDefinition/></Grid.ColumnDefinitions>
-              <Border Background="{Binding Couleur}" CornerRadius="7,0,0,7"/>
-              <TextBlock Grid.Column="1" Text="{Binding NiveauTxt}" Foreground="{Binding Couleur}" FontWeight="Bold" FontSize="11" Margin="14,13,0,0"/>
-              <TextBlock Grid.Column="2" Text="{Binding CatNom}" Foreground="#9C9384" FontSize="12" Margin="0,12,10,0" TextWrapping="Wrap"/>
-              <StackPanel Grid.Column="3" Margin="0,10,16,11">
-                <DockPanel>
-                  <Border DockPanel.Dock="Left" Visibility="{Binding BadgeVis}" Background="#2E2410" BorderBrush="#E0A526" BorderThickness="1" CornerRadius="4" Padding="7,1" Margin="0,0,9,0" VerticalAlignment="Top">
-                    <TextBlock Text="{Binding Cheat}" Foreground="#FFE89A" FontWeight="Bold" FontSize="12"/>
-                  </Border>
-                  <TextBlock Text="{Binding Titre}" Foreground="#F7F2E8" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                </DockPanel>
-                <TextBlock Text="{Binding Detail}" Visibility="{Binding DetailVis}" Foreground="#ABA293" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                <TextBlock Text="{Binding Chemin}" Visibility="{Binding CheminVis}" Foreground="#7AA2F7" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        <Border Background="#110E0A" BorderBrush="#241E15" BorderThickness="0,0,1,0">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Top" Text="NAVIGATION" Style="{StaticResource Etiquette}" Margin="24,20,0,8"/>
+            <Border DockPanel.Dock="Bottom" Margin="14" Padding="14,12" CornerRadius="12" Background="#14211A" BorderBrush="#24402F" BorderThickness="1">
+              <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Style="{StaticResource Icone}" Text="&#xEA18;" Foreground="#3DD68C" FontSize="14"/>
+                  <TextBlock Text="LECTURE SEULE" Foreground="#3DD68C" FontSize="11" FontWeight="Bold" Margin="8,0,0,0"/>
+                </StackPanel>
+                <TextBlock TextWrapping="Wrap" Foreground="#9FB5A6" FontSize="11.5" Margin="0,6,0,0"
+                           Text="Rien n'est modifié, installé ni envoyé sur Internet. L'antivirus n'est pas touché. Seul le rapport .txt est créé sur le Bureau."/>
               </StackPanel>
-            </Grid>
-          </DataTemplate>
-        </ListBox.ItemTemplate>
-      </ListBox>
+            </Border>
+            <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+              <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                  <Setter Property="Cursor" Value="Hand"/>
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="9" Margin="10,1,10,1" Padding="12,9,10,9">
+                          <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1C1711"/></Trigger>
+                          <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Bd" Property="Background">
+                              <Setter.Value>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#40FFC83D" Offset="0"/><GradientStop Color="#08FFC83D" Offset="1"/></LinearGradientBrush>
+                              </Setter.Value>
+                            </Setter>
+                          </Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                </Style>
+              </ListBox.ItemContainerStyle>
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="26"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Icone}" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{Binding IconeCouleur}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Nom}" Foreground="{Binding Couleur}" FontSize="13.5" VerticalAlignment="Center"/>
+                    <Border Grid.Column="2" Visibility="{Binding RougeVis}" Background="#33FF5A5F" CornerRadius="8" Padding="7,1" Margin="6,0,0,0">
+                      <TextBlock Text="{Binding Rouge}" Foreground="#FF7A7E" FontSize="11" FontWeight="Bold"/>
+                    </Border>
+                    <Border Grid.Column="3" Visibility="{Binding OrangeVis}" Background="#33FFB020" CornerRadius="8" Padding="7,1" Margin="4,0,0,0">
+                      <TextBlock Text="{Binding Orange}" Foreground="#FFC24D" FontSize="11" FontWeight="Bold"/>
+                    </Border>
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+        </Border>
 
-      <Grid Grid.Row="5" Margin="24,8,24,10">
-        <TextBlock x:Name="TxtPied" Foreground="#7A7264" FontFamily="Consolas" FontSize="11.5"/>
-        <TextBlock HorizontalAlignment="Right" Foreground="#7A7264" FontSize="11.5" Text="double-clic : ouvrir l'emplacement  |  clic droit : copier la ligne"/>
+        <Grid Grid.Column="1" Margin="24,20,20,10">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+
+          <!-- VERDICT + ACTIONS -->
+          <Grid Margin="0,0,4,0">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="210"/></Grid.ColumnDefinitions>
+            <Grid Margin="0,0,16,8">
+              <Border x:Name="Lueur" CornerRadius="16" Background="#16120D">
+                <Border.Effect><DropShadowEffect x:Name="LueurEffet" Color="#FFC83D" BlurRadius="30" ShadowDepth="0" Opacity="0.35"/></Border.Effect>
+              </Border>
+              <Border x:Name="BoxVerdict" CornerRadius="16" BorderThickness="1" BorderBrush="#FFC83D" Padding="22,18">
+                <Border.Background>
+                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#221A0E" Offset="0"/><GradientStop Color="#15110C" Offset="1"/></LinearGradientBrush>
+                </Border.Background>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <Border x:Name="RondVerdict" Width="64" Height="64" CornerRadius="32" Background="#26FFC83D" VerticalAlignment="Top">
+                    <TextBlock x:Name="IconeVerdict" Style="{StaticResource Icone}" Text="&#xE721;" FontSize="28" Foreground="#FFC83D"/>
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="18,0,0,0">
+                    <TextBlock Text="VERDICT" Style="{StaticResource Etiquette}"/>
+                    <TextBlock x:Name="TxtVerdict" Text="SCAN EN COURS" FontSize="30" FontWeight="Black" Foreground="#FFD54A" Margin="0,1,0,0"/>
+                    <TextBlock x:Name="TxtVerdictDetail" Text="Garde Minecraft ouvert pendant tout le scan." Foreground="#C2B8A6" FontSize="13" TextWrapping="Wrap"/>
+                    <Grid Margin="0,14,0,0">
+                      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <Border x:Name="BarreFond" Height="6" Background="#2A2319" CornerRadius="3" VerticalAlignment="Center">
+                        <Border x:Name="Barre" Height="6" CornerRadius="3" HorizontalAlignment="Left" Width="0">
+                          <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#FFE97A" Offset="0"/><GradientStop Color="#F7941D" Offset="1"/></LinearGradientBrush></Border.Background>
+                          <Border.Effect><DropShadowEffect Color="#FFB020" BlurRadius="10" ShadowDepth="0" Opacity="0.8"/></Border.Effect>
+                        </Border>
+                      </Border>
+                      <TextBlock x:Name="TxtPct" Grid.Column="1" Text="0 %" Foreground="#FFD54A" FontFamily="Consolas" FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                    </Grid>
+                    <TextBlock x:Name="TxtStatut" Text="Démarrage..." Foreground="#8A8174" FontFamily="Consolas" FontSize="11.5" Margin="0,6,0,0"/>
+                  </StackPanel>
+                </Grid>
+              </Border>
+            </Grid>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <Button x:Name="BtnCopier" IsEnabled="False" ToolTip="Copie le rapport complet : colle-le à Claude ou au staff pour vérification.">
+                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icone}" Text="&#xE8C8;" Foreground="#FFC83D"/><TextBlock Text="Copier pour analyse" Margin="10,0,0,0"/></StackPanel>
+              </Button>
+              <Button x:Name="BtnOuvrir" IsEnabled="False">
+                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icone}" Text="&#xE8A5;" Foreground="#FFC83D"/><TextBlock Text="Ouvrir le rapport" Margin="10,0,0,0"/></StackPanel>
+              </Button>
+              <Button x:Name="BtnRelancer" IsEnabled="False" BorderBrush="#FFC83D" Foreground="#1A1206">
+                <Button.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#FFD54A" Offset="0"/><GradientStop Color="#F7941D" Offset="1"/></LinearGradientBrush></Button.Background>
+                <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icone}" Text="&#xE72C;"/><TextBlock Text="Relancer le scan" Margin="10,0,0,0" FontWeight="Bold"/></StackPanel>
+              </Button>
+            </StackPanel>
+          </Grid>
+
+          <!-- CHIFFRES -->
+          <UniformGrid Grid.Row="1" Columns="5" Margin="0,10,-8,0">
+            <Border Style="{StaticResource Carte}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Border Width="42" Height="42" CornerRadius="21" Background="#26FF5A5F"><TextBlock Style="{StaticResource Icone}" Text="&#xE7BA;" Foreground="#FF5A5F" FontSize="17"/></Border>
+              <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"><TextBlock x:Name="StatRouge" Text="0" FontSize="24" FontWeight="Bold" Foreground="#FF5A5F"/><TextBlock Text="Alertes" Foreground="#8A8174" FontSize="12"/></StackPanel></Grid></Border>
+            <Border Style="{StaticResource Carte}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Border Width="42" Height="42" CornerRadius="21" Background="#26FFB020"><TextBlock Style="{StaticResource Icone}" Text="&#xE9CE;" Foreground="#FFB020" FontSize="17"/></Border>
+              <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"><TextBlock x:Name="StatOrange" Text="0" FontSize="24" FontWeight="Bold" Foreground="#FFB020"/><TextBlock Text="À vérifier" Foreground="#8A8174" FontSize="12"/></StackPanel></Grid></Border>
+            <Border Style="{StaticResource Carte}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Border Width="42" Height="42" CornerRadius="21" Background="#26FFC83D"><TextBlock Style="{StaticResource Icone}" Text="&#xEA18;" Foreground="#FFC83D" FontSize="17"/></Border>
+              <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"><TextBlock x:Name="StatCheats" Text="0" FontSize="24" FontWeight="Bold" Foreground="#FFD54A"/><TextBlock x:Name="StatCheatsNoms" Text="Cheats identifiés" Foreground="#8A8174" FontSize="12" TextTrimming="CharacterEllipsis"/></StackPanel></Grid></Border>
+            <Border Style="{StaticResource Carte}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Border Width="42" Height="42" CornerRadius="21" Background="#1FFFFFFF"><TextBlock Style="{StaticResource Icone}" Text="&#xE7B8;" Foreground="#E9E1D3" FontSize="17"/></Border>
+              <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"><TextBlock x:Name="StatMods" Text="-" FontSize="24" FontWeight="Bold"/><TextBlock Text="Mods fouillés" Foreground="#8A8174" FontSize="12"/></StackPanel></Grid></Border>
+            <Border Style="{StaticResource Carte}"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Border Width="42" Height="42" CornerRadius="21" Background="#1FFFFFFF"><TextBlock Style="{StaticResource Icone}" Text="&#xE88E;" Foreground="#E9E1D3" FontSize="17"/></Border>
+              <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"><TextBlock x:Name="StatUsb" Text="-" FontSize="24" FontWeight="Bold"/><TextBlock Text="Clés USB connues" Foreground="#8A8174" FontSize="12"/></StackPanel></Grid></Border>
+          </UniformGrid>
+
+          <Grid Grid.Row="2" Margin="0,22,4,10">
+            <StackPanel Orientation="Horizontal">
+              <Border Width="4" Height="16" CornerRadius="2" Background="#FFC83D" Margin="0,0,10,0"/>
+              <TextBlock x:Name="TxtVue" Text="POINTS À EXAMINER AVEC LE JOUEUR" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
+            </StackPanel>
+            <TextBlock x:Name="TxtNb" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="#8A8174" FontFamily="Consolas" FontSize="11.5"/>
+          </Grid>
+
+          <ListBox x:Name="Liste" Grid.Row="3" Background="Transparent" BorderThickness="0"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.ScrollUnit="Pixel" HorizontalContentAlignment="Stretch">
+            <ListBox.ItemContainerStyle>
+              <Style TargetType="ListBoxItem">
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                      <Border x:Name="Bd" Background="#15110C" BorderBrush="#251F16" BorderThickness="1" CornerRadius="12" Margin="0,0,6,8">
+                        <ContentPresenter/>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#1A150F"/><Setter TargetName="Bd" Property="BorderBrush" Value="#3A3020"/></Trigger>
+                        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#8A6A2A"/></Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
+              </Style>
+            </ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="4"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <Border Background="{Binding Couleur}" CornerRadius="12,0,0,12"/>
+                  <StackPanel Grid.Column="1" Margin="16,12,18,13">
+                    <StackPanel Orientation="Horizontal">
+                      <Border Background="{Binding NiveauFond}" CornerRadius="10" Padding="9,2" Margin="0,0,8,0">
+                        <TextBlock Text="{Binding NiveauTxt}" Foreground="{Binding Couleur}" FontSize="10.5" FontWeight="Bold"/>
+                      </Border>
+                      <Border Background="#14FFFFFF" CornerRadius="10" Padding="9,2" Margin="0,0,8,0">
+                        <TextBlock Text="{Binding CatNom}" Foreground="#B5AC9C" FontSize="10.5"/>
+                      </Border>
+                      <Border Visibility="{Binding BadgeVis}" Background="#2EFFC83D" BorderBrush="#FFC83D" BorderThickness="1" CornerRadius="10" Padding="9,1">
+                        <StackPanel Orientation="Horizontal">
+                          <TextBlock Style="{StaticResource Icone}" Text="&#xEA18;" FontSize="10" Foreground="#FFD54A"/>
+                          <TextBlock Text="{Binding Cheat}" Foreground="#FFE08A" FontWeight="Bold" FontSize="11.5" Margin="5,0,0,0"/>
+                        </StackPanel>
+                      </Border>
+                    </StackPanel>
+                    <TextBlock Text="{Binding Titre}" Margin="0,8,0,0" FontSize="14.5" FontWeight="SemiBold" Foreground="#F7F2E8" TextWrapping="Wrap"/>
+                    <TextBlock Text="{Binding Detail}" Visibility="{Binding DetailVis}" Foreground="#ABA293" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding Chemin}" Visibility="{Binding CheminVis}" Foreground="#8FB0EA" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0" LineHeight="18"/>
+                  </StackPanel>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+
+          <Grid Grid.Row="4" Margin="0,8,4,0">
+            <TextBlock x:Name="TxtPied" Foreground="#6E665A" FontFamily="Consolas" FontSize="11.5"/>
+            <TextBlock HorizontalAlignment="Right" Foreground="#6E665A" FontSize="11.5" Text="double-clic : ouvrir l'emplacement   •   clic droit : copier la ligne"/>
+          </Grid>
+        </Grid>
       </Grid>
     </Grid>
-  </Grid>
+  </Border>
 </Window>
 '@
+
+# ---------- Lignes affichees (un cheat = une seule ligne, avec tous ses emplacements) ----------
+function New-Ligne($o) {
+    [pscustomobject]@{
+        Idx = $script:GS_Tous.Count; Cats = @($o.Cat); CatNom = $GS_Cats[$o.Cat]; Niveau = $o.Niveau
+        NiveauTxt = $GS_NivTexte[$o.Niveau]; Couleur = $GS_Couleurs[$o.Niveau]; NiveauFond = $GS_Fonds[$o.Niveau]
+        Titre = $o.Titre; Detail = $o.Detail; Chemin = $o.Chemin; Ouvrir = $o.Chemin; Cheat = $o.Cheat
+        Lieux = (New-Object System.Collections.Generic.List[object])
+        BadgeVis = $(if ($o.Cheat) { 'Visible' } else { 'Collapsed' }); DetailVis = $(if ($o.Detail) { 'Visible' } else { 'Collapsed' }); CheminVis = $(if ($o.Chemin) { 'Visible' } else { 'Collapsed' })
+    }
+}
+function Set-Niveau($l, [string]$n) { $l.Niveau = $n; $l.NiveauTxt = $GS_NivTexte[$n]; $l.Couleur = $GS_Couleurs[$n]; $l.NiveauFond = $GS_Fonds[$n] }
+function Update-Fusion($l) {
+    $cle = $l.Cheat -replace ' \(nom\)$', ''
+    if ($l.Lieux.Count -eq 1) { $l.Titre = "$cle : " + $l.Lieux[0].Texte; $l.Chemin = $l.Lieux[0].Chemin }
+    else {
+        $l.Titre = "$cle : trouvé à $($l.Lieux.Count) endroits"
+        $l.Chemin = ($l.Lieux | ForEach-Object { '›  ' + $_.Texte + $(if ($_.Chemin) { "`n     " + $_.Chemin }) }) -join "`n"
+    }
+    $l.CatNom = ($l.Cats | ForEach-Object { $GS_Cats[$_] }) -join ' + '
+    $l.Ouvrir = ($l.Lieux | Where-Object Chemin | Select-Object -First 1).Chemin
+    $l.CheminVis = $(if ($l.Chemin) { 'Visible' } else { 'Collapsed' })
+}
+function Add-Ligne($o) {
+    $cle = "$($o.Cheat)" -replace ' \(nom\)$', ''
+    if (-not $cle -or ($o.Niveau -ne 'ROUGE' -and $o.Niveau -ne 'ORANGE')) { $script:GS_Tous.Add((New-Ligne $o)); return }
+    $lieu = [pscustomobject]@{ Texte = ($o.Titre -replace ('^' + [regex]::Escape($o.Cheat) + ' : '), ''); Chemin = $o.Chemin }
+    $l = $script:GS_ParCheat[$cle]
+    if (-not $l) { $l = New-Ligne $o; $script:GS_ParCheat[$cle] = $l; $script:GS_Tous.Add($l) }
+    else {
+        if ($l.Cats -notcontains $o.Cat) { $l.Cats += $o.Cat }
+        $fiable = $o.Cheat -notlike '*(nom)'
+        if ($GS_Rang[$o.Niveau] -lt $GS_Rang[$l.Niveau] -or ($fiable -and $l.Cheat -like '*(nom)')) { Set-Niveau $l $o.Niveau; $l.Cheat = $o.Cheat; $l.Detail = $o.Detail; $l.DetailVis = $(if ($o.Detail) { 'Visible' } else { 'Collapsed' }) }
+        $script:GS_Force = $true
+    }
+    $l.Lieux.Add($lieu)
+    Update-Fusion $l
+}
 
 function Get-Rapport {
     $r = @($script:GS_Tous | Where-Object Niveau -eq 'ROUGE').Count
     $o = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE').Count
     $st = $script:GS_Sync.Stats
     $l = New-Object System.Collections.Generic.List[string]
-    $ligne = { param($x) $l.Add(('- [{0}] [{1}] {2}{3}' -f $x.Niveau, $x.CatNom, $(if ($x.Cheat) { "<$($x.Cheat)> " }), $x.Titre)); if ($x.Detail) { $l.Add('    ' + $x.Detail) }; if ($x.Chemin) { $l.Add('    ' + $x.Chemin) } }
+    $ligne = {
+        param($x)
+        $l.Add(('- [{0}] [{1}] {2}' -f $x.Niveau, $x.CatNom, $x.Titre))
+        if ($x.Detail) { $l.Add('    ' + $x.Detail) }
+        if ($x.Chemin) { foreach ($c in ($x.Chemin -split "`n")) { $l.Add('    ' + $c.Trim()) } }
+    }
     $l.Add("===== RAPPORT GLOW SMP SS v$GS_Version =====")
     $l.Add('A coller tel quel a Claude ou au staff Glow SMP pour analyse.')
     $l.Add('')
@@ -1156,7 +1363,7 @@ function Get-Rapport {
     $l.Add('')
     $l.Add("VERDICT : $script:GS_Verdict ($r alerte(s) rouge(s), $o a verifier)")
     $sur = @($script:GS_Tous | Where-Object { $_.Cheat -and $_.Cheat -notlike '*(nom)' -and $_.Niveau -eq 'ROUGE' } | ForEach-Object Cheat | Sort-Object -Unique)
-    $noms = @($script:GS_Tous | Where-Object { $_.Cheat -and ($_.Cheat -like '*(nom)' -or $_.Niveau -ne 'ROUGE') } | ForEach-Object Cheat | Sort-Object -Unique)
+    $noms = @($script:GS_Tous | Where-Object { $_.Cheat -and ($_.Cheat -like '*(nom)' -or $_.Niveau -eq 'ORANGE') } | ForEach-Object Cheat | Sort-Object -Unique)
     $l.Add('Cheats reconnus par leur CONTENU (fiable) : ' + $(if ($sur.Count) { $sur -join ', ' } else { 'aucun' }))
     $l.Add('Noms ou mentions a verifier (moins fiable) : ' + $(if ($noms.Count) { $noms -join ', ' } else { 'aucun' }))
     $l.Add('')
@@ -1172,58 +1379,74 @@ function Get-Rapport {
     $l.Add('COMMENT LIRE')
     $l.Add('- ROUGE = preuve forte (code du cheat trouve, fichier lance depuis une cle retiree, jeu ferme pendant le SS...).')
     $l.Add('- ORANGE = a demander au joueur ; peut etre legitime.')
-    $l.Add('- <Nom> = cheat identifie ; "(nom)" = seulement le nom du fichier correspond, le contenu n''a pas ete reconnu.')
+    $l.Add('- Un cheat apparait UNE fois, avec la liste de tous les endroits ou il a ete trouve.')
+    $l.Add('- "(nom)" = seulement le nom du fichier correspond, le contenu n''a pas ete reconnu.')
     $l.Add('- Faux positifs connus : mods anti-sondes (OpSec...) qui citent des touches de cheats, chat du serveur, outils de streaming.')
     $l.Add('- Aide a la decision, pas une preuve absolue : un cheat inconnu peut passer.')
     $l -join "`r`n"
 }
 
+function Get-Vue([string]$k) {
+    if ($k -eq 'Resume') { return @($script:GS_Tous | Where-Object { $_.Niveau -eq 'ROUGE' -or $_.Niveau -eq 'ORANGE' }) }
+    if ($k -eq 'Cheats') { return @($script:GS_Tous | Where-Object Cheat) }
+    @($script:GS_Tous | Where-Object { $_.Cats -contains $k })
+}
+
 function Update-Interface {
     $ui = $script:GS_UI
-    # Menu de gauche
     $nav = foreach ($k in $GS_Cats.Keys) {
-        $src = $(if ($k -eq 'Resume') { $script:GS_Tous } elseif ($k -eq 'Cheats') { @($script:GS_Tous | Where-Object Cheat) } else { @($script:GS_Tous | Where-Object Cat -eq $k) })
+        $src = Get-Vue $k
         $r = @($src | Where-Object Niveau -eq 'ROUGE').Count; $o = @($src | Where-Object Niveau -eq 'ORANGE').Count
-        [pscustomobject]@{ Cle = $k; Nom = $GS_Cats[$k]; Rouge = $(if ($r) { "$r" } else { '' }); Orange = $(if ($o) { "$o" } else { '' }); Couleur = $(if ($k -eq 'Cheats' -and @($src).Count) { '#FFE89A' } else { '#DED7C9' }) }
+        $actif = $k -eq 'Cheats' -and $src.Count
+        [pscustomobject]@{ Cle = $k; Nom = $GS_Cats[$k]; Icone = [string][char]$GS_Icones[$k]; IconeCouleur = $(if ($actif) { '#FFD54A' } elseif ($r) { '#FF7A7E' } else { '#8A8174' })
+            Rouge = "$r"; Orange = "$o"; RougeVis = $(if ($r) { 'Visible' } else { 'Collapsed' }); OrangeVis = $(if ($o) { 'Visible' } else { 'Collapsed' }); Couleur = $(if ($actif) { '#FFE08A' } else { '#DED7C9' }) }
     }
     $script:GS_MajNav = $true
     $ui.Nav.ItemsSource = @($nav)
     $ui.Nav.SelectedIndex = [array]::IndexOf(@($GS_Cats.Keys), $script:GS_Vue)
     $script:GS_MajNav = $false
-    # Cartes
     $ui.StatRouge.Text = "$(@($script:GS_Tous | Where-Object Niveau -eq 'ROUGE').Count)"
     $ui.StatOrange.Text = "$(@($script:GS_Tous | Where-Object Niveau -eq 'ORANGE').Count)"
     $ch = @($script:GS_Tous | Where-Object { $_.Cheat -and $_.Cheat -notlike '*(nom)' -and $_.Niveau -eq 'ROUGE' } | ForEach-Object Cheat | Sort-Object -Unique)
     $ui.StatCheats.Text = "$($ch.Count)"
-    $ui.StatCheatsNoms.Text = $(if ($ch.Count) { $ch -join ', ' } else { 'aucun' })
+    $ui.StatCheatsNoms.Text = $(if ($ch.Count) { $ch -join ', ' } else { 'Cheats identifiés' })
+    $ui.StatCheatsNoms.Foreground = $(if ($ch.Count) { '#FFE08A' } else { '#8A8174' })
     $st = $script:GS_Sync.Stats
     if ($null -ne $st.Mods) { $ui.StatMods.Text = "$($st.Mods)" }
     if ($null -ne $st.Usb) { $ui.StatUsb.Text = "$($st.Usb)" }
-    if ($null -ne $st.Admin) { $ui.TxtDroits.Text = $(if ($st.Admin) { 'administrateur' } else { 'utilisateur (limité)' }); $ui.TxtDroits.Foreground = $(if ($st.Admin) { '#F2EDE4' } else { '#F5A524' }) }
-    if ($st.Jeu) { $ui.TxtJeu.Text = $st.Jeu; $ui.TxtJeu.Foreground = $(if ($st.Jeu -like 'FERM*') { '#F2545B' } else { '#3DD68C' }) }
+    if ($null -ne $st.Admin) { $ui.TxtDroits.Text = $(if ($st.Admin) { 'Administrateur' } else { 'Utilisateur (limité)' }); $ui.TxtDroits.Foreground = $(if ($st.Admin) { '#F2EDE4' } else { '#FFB020' }) }
+    if ($st.Jeu) { $ui.TxtJeu.Text = "Minecraft : $($st.Jeu)"; $ui.TxtJeu.Foreground = $(if ($st.Jeu -like 'FERM*') { '#FF7A7E' } else { '#5BE3A0' }) }
     Update-Liste
 }
 
 function Update-Liste {
     $ui = $script:GS_UI; $v = $script:GS_Vue
-    if ($v -eq 'Resume') { $l = @($script:GS_Tous | Where-Object { $_.Niveau -eq 'ROUGE' -or $_.Niveau -eq 'ORANGE' } | Sort-Object { $GS_Rang[$_.Niveau] }, Idx); $ui.TxtVue.Text = 'POINTS À EXAMINER AVEC LE JOUEUR' }
-    elseif ($v -eq 'Cheats') { $l = @($script:GS_Tous | Where-Object Cheat | Sort-Object { $GS_Rang[$_.Niveau] }, Cheat, Idx); $ui.TxtVue.Text = 'CHEATS RECONNUS PAR LEUR NOM (preuves dans le détail)' }
-    else { $l = @($script:GS_Tous | Where-Object Cat -eq $v | Sort-Object { $GS_Rang[$_.Niveau] }, Idx); $ui.TxtVue.Text = $GS_Cats[$v].ToUpper() }
+    $l = @(Get-Vue $v | Sort-Object { $GS_Rang[$_.Niveau] }, Idx)
+    $ui.TxtVue.Text = $(if ($v -eq 'Resume') { 'POINTS À EXAMINER AVEC LE JOUEUR' } elseif ($v -eq 'Cheats') { 'CHEATS RECONNUS PAR LEUR NOM' } else { $GS_Cats[$v].ToUpper() })
     # ne pas recharger (et faire sauter le defilement) si rien n'a change dans cette vue
-    if ($script:GS_VueAffichee -eq $v -and $script:GS_NbAffiche -eq $l.Count) { return }
-    $script:GS_VueAffichee = $v; $script:GS_NbAffiche = $l.Count
+    if (-not $script:GS_Force -and $script:GS_VueAffichee -eq $v -and $script:GS_NbAffiche -eq $l.Count) { return }
+    $script:GS_VueAffichee = $v; $script:GS_NbAffiche = $l.Count; $script:GS_Force = $false
     $ui.Liste.ItemsSource = $l
     $ui.TxtNb.Text = "$($l.Count) entrée(s)"
+}
+
+function Set-Verdict([string]$Texte, [string]$Couleur, [int]$Icone, [string]$Detail) {
+    $ui = $script:GS_UI
+    $ui.TxtVerdict.Text = $Texte; $ui.TxtVerdict.Foreground = $Couleur; $ui.BoxVerdict.BorderBrush = $Couleur
+    $ui.IconeVerdict.Text = [string][char]$Icone; $ui.IconeVerdict.Foreground = $Couleur
+    $ui.RondVerdict.Background = '#2E' + $Couleur.Substring(1)
+    $ui.LueurEffet.Color = [Windows.Media.ColorConverter]::ConvertFromString($Couleur)
+    $ui.TxtVerdictDetail.Text = $Detail
 }
 
 function Start-ScanUi {
     $ui = $script:GS_UI
     $script:GS_Tous = New-Object System.Collections.Generic.List[object]
-    $script:GS_Vue = 'Resume'; $script:GS_Fini = $false; $script:GS_Rapport = $null; $script:GS_VueAffichee = $null
+    $script:GS_ParCheat = @{}
+    $script:GS_Vue = 'Resume'; $script:GS_Fini = $false; $script:GS_Rapport = $null; $script:GS_VueAffichee = $null; $script:GS_Force = $false
     $script:GS_Sync = [hashtable]::Synchronized(@{ Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'; Pct = 0; Etape = 'Démarrage...'; Fini = $false; Erreur = $null; Stats = [hashtable]::Synchronized(@{}) })
     foreach ($b in 'BtnCopier', 'BtnOuvrir', 'BtnRelancer') { $ui[$b].IsEnabled = $false }
-    $ui.TxtVerdict.Text = 'SCAN EN COURS'; $ui.TxtVerdict.Foreground = '#FFD54A'; $ui.BoxVerdict.BorderBrush = '#FFC83D'
-    $ui.TxtVerdictDetail.Text = 'Garde Minecraft ouvert pendant tout le scan.'
+    Set-Verdict 'SCAN EN COURS' '#FFD54A' 0xE721 'Garde Minecraft ouvert pendant tout le scan.'
     $ui.TxtPied.Text = ''
     $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.Open()
     $rs.SessionStateProxy.SetVariable('GS_Sync', $script:GS_Sync)
@@ -1238,32 +1461,25 @@ function Start-ScanUi {
 function Invoke-Tick {
     $ui = $script:GS_UI; $sync = $script:GS_Sync
     $o = $null; $neuf = $false
-    while ($sync.Queue.TryDequeue([ref]$o)) {
-        $c = $GS_Couleurs[$o.Niveau]
-        $script:GS_Tous.Add([pscustomobject]@{
-            Idx = $script:GS_Tous.Count; Cat = $o.Cat; CatNom = $GS_Cats[$o.Cat]; Niveau = $o.Niveau; NiveauTxt = $GS_NivTexte[$o.Niveau]; Couleur = $c
-            Titre = $o.Titre; Detail = $o.Detail; Chemin = $o.Chemin; Cheat = $o.Cheat
-            BadgeVis = $(if ($o.Cheat) { 'Visible' } else { 'Collapsed' }); DetailVis = $(if ($o.Detail) { 'Visible' } else { 'Collapsed' }); CheminVis = $(if ($o.Chemin) { 'Visible' } else { 'Collapsed' })
-        })
-        $neuf = $true
-    }
-    $w = $ui.BarreFond.ActualWidth * [Math]::Min(100, $sync.Pct) / 100
-    $ui.Barre.Width = [Math]::Max(0, $w)
+    while ($sync.Queue.TryDequeue([ref]$o)) { Add-Ligne $o; $neuf = $true }
+    $pct = [Math]::Min(100, $sync.Pct)
+    $ui.Barre.Width = [Math]::Max(0, $ui.BarreFond.ActualWidth * $pct / 100)
+    $ui.TxtPct.Text = "$pct %"
     $ui.TxtStatut.Text = $sync.Etape
     if ($neuf) { Update-Interface }
     if ($sync.Fini -and -not $script:GS_Fini) {
         $script:GS_Fini = $true; $script:GS_Timer.Stop()
         $r = @($script:GS_Tous | Where-Object Niveau -eq 'ROUGE').Count; $or = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE').Count
-        if ($r) { $script:GS_Verdict = 'SUSPECT'; $col = '#F2545B'; $txt = "$r alerte(s) rouge(s) et $or à vérifier : triche probable, regarde le détail." }
-        elseif ($or) { $script:GS_Verdict = 'À VÉRIFIER'; $col = '#F5A524'; $txt = "$or point(s) à voir avec le joueur, rien de certain." }
-        else { $script:GS_Verdict = 'PROPRE'; $col = '#3DD68C'; $txt = 'Rien de suspect trouvé.' }
-        if ($sync.Erreur) { $txt += " (erreur pendant le scan : $($sync.Erreur))" }
-        $ui.TxtVerdict.Text = $script:GS_Verdict; $ui.TxtVerdict.Foreground = $col; $ui.BoxVerdict.BorderBrush = $col; $ui.TxtVerdictDetail.Text = $txt
-        $ui.TxtStatut.Text = ('Scan terminé à {0:HH:mm:ss} ({1} s)' -f (Get-Date), [int]((Get-Date) - $script:GS_Debut).TotalSeconds)
+        if ($r) { $script:GS_Verdict = 'SUSPECT'; Set-Verdict 'SUSPECT' '#FF5A5F' 0xE7BA "$r alerte(s) et $or point(s) à vérifier : triche probable, regarde le détail ci-dessous." }
+        elseif ($or) { $script:GS_Verdict = 'À VÉRIFIER'; Set-Verdict 'À VÉRIFIER' '#FFB020' 0xE9CE "$or point(s) à voir avec le joueur, rien de certain." }
+        else { $script:GS_Verdict = 'PROPRE'; Set-Verdict 'PROPRE' '#3DD68C' 0xE73E 'Rien de suspect trouvé.' }
+        if ($sync.Erreur) { $ui.TxtVerdictDetail.Text += " (erreur pendant le scan : $($sync.Erreur))" }
+        $ui.TxtStatut.Text = ('Scan terminé à {0:HH:mm:ss} en {1} s' -f (Get-Date), [int]((Get-Date) - $script:GS_Debut).TotalSeconds)
         $script:GS_Rapport = Join-Path ([Environment]::GetFolderPath('Desktop')) ('GlowSMP-SS_{0:yyyy-MM-dd_HH-mm}.txt' -f (Get-Date))
         try { [IO.File]::WriteAllText($script:GS_Rapport, (Get-Rapport), (New-Object Text.UTF8Encoding $true)); $ui.TxtPied.Text = "Rapport enregistré : $script:GS_Rapport" } catch { $ui.TxtPied.Text = 'Rapport non enregistré : ' + $_.Exception.Message }
         foreach ($b in 'BtnCopier', 'BtnOuvrir', 'BtnRelancer') { $ui[$b].IsEnabled = $true }
         try { $script:GS_Ps.Runspace.Dispose(); $script:GS_Ps.Dispose() } catch { }
+        $script:GS_Force = $true
         Update-Interface
     }
 }
@@ -1279,17 +1495,22 @@ function Start-Interface {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$GS_Xaml)))
     $ui = @{ Win = $win }
-    foreach ($n in 'Nav', 'TxtMachine', 'TxtDroits', 'TxtJeu', 'TxtVersion', 'BoxVerdict', 'TxtVerdict', 'TxtVerdictDetail', 'TxtStatut', 'BarreFond', 'Barre', 'BtnCopier', 'BtnOuvrir', 'BtnRelancer', 'StatRouge', 'StatOrange', 'StatCheats', 'StatCheatsNoms', 'StatMods', 'StatUsb', 'TxtVue', 'TxtNb', 'Liste', 'TxtPied') { $ui[$n] = $win.FindName($n) }
+    foreach ($n in 'Racine', 'Nav', 'TxtMachine', 'TxtDroits', 'TxtJeu', 'TxtVersion', 'BtnMin', 'BtnMax', 'BtnFermer', 'BoxVerdict', 'LueurEffet', 'RondVerdict', 'IconeVerdict', 'TxtVerdict', 'TxtVerdictDetail', 'TxtStatut', 'TxtPct', 'BarreFond', 'Barre', 'BtnCopier', 'BtnOuvrir', 'BtnRelancer', 'StatRouge', 'StatOrange', 'StatCheats', 'StatCheatsNoms', 'StatMods', 'StatUsb', 'TxtVue', 'TxtNb', 'Liste', 'TxtPied') { $ui[$n] = $win.FindName($n) }
     $script:GS_UI = $ui
     $ui.TxtMachine.Text = "$env:COMPUTERNAME / $env:USERNAME"
     $ui.TxtVersion.Text = "v$GS_Version"
     $script:GS_Timer = New-Object Windows.Threading.DispatcherTimer
     $script:GS_Timer.Interval = [TimeSpan]::FromMilliseconds(200)
     $script:GS_Timer.Add_Tick({ Invoke-Tick })
+    $ui.BtnMin.Add_Click({ $script:GS_UI.Win.WindowState = 'Minimized' })
+    $ui.BtnMax.Add_Click({ $w = $script:GS_UI.Win; $w.WindowState = $(if ($w.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' }) })
+    $ui.BtnFermer.Add_Click({ $script:GS_UI.Win.Close() })
+    # fenetre sans bordure Windows : en plein ecran elle deborde de quelques pixels, on compense
+    $win.Add_StateChanged({ $m = $script:GS_UI.Win.WindowState -eq 'Maximized'; $script:GS_UI.Racine.Margin = $(if ($m) { 7 } else { 0 }); $script:GS_UI.BtnMax.Content = [string][char]$(if ($m) { 0xE923 } else { 0xE922 }) })
     $ui.Nav.Add_SelectionChanged({ if (-not $script:GS_MajNav -and $script:GS_UI.Nav.SelectedItem) { $script:GS_Vue = $script:GS_UI.Nav.SelectedItem.Cle; Update-Liste } })
-    $ui.Liste.Add_MouseDoubleClick({ $i = $script:GS_UI.Liste.SelectedItem; if ($i) { Open-Emplacement $i.Chemin } })
+    $ui.Liste.Add_MouseDoubleClick({ $i = $script:GS_UI.Liste.SelectedItem; if ($i) { Open-Emplacement $i.Ouvrir } })
     $ui.Liste.Add_MouseRightButtonUp({ $i = $script:GS_UI.Liste.SelectedItem; if ($i) { [Windows.Clipboard]::SetText((@($i.Titre, $i.Detail, $i.Chemin) | Where-Object { $_ }) -join "`r`n") } })
-    $ui.BtnCopier.Add_Click({ [Windows.Clipboard]::SetText((Get-Rapport)); $script:GS_UI.TxtPied.Text = 'Rapport copié dans le presse-papiers.' })
+    $ui.BtnCopier.Add_Click({ [Windows.Clipboard]::SetText((Get-Rapport)); $script:GS_UI.TxtPied.Text = 'Rapport copié : colle-le à Claude ou au staff.' })
     $ui.BtnOuvrir.Add_Click({ if ($script:GS_Rapport -and (Test-Path -LiteralPath $script:GS_Rapport)) { Start-Process notepad.exe -ArgumentList ('"' + $script:GS_Rapport + '"') } })
     $ui.BtnRelancer.Add_Click({ Start-ScanUi })
     $win.Add_ContentRendered({ $this.Topmost = $true; $this.Activate(); $this.Topmost = $false; Start-ScanUi })
@@ -1305,7 +1526,7 @@ function Start-Interface {
 function Start-EnAdmin {
     if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $false }
     if ($PSCommandPath) { $src = "[IO.File]::ReadAllText('" + $PSCommandPath.Replace("'", "''") + "', [Text.Encoding]::UTF8) | iex" }
-    elseif ($GS_Url -notmatch 'TON_COMPTE') { $src = "irm '$GS_Url' | iex" }
+    elseif ($GS_Url -notmatch 'TON_COMPTE') { $src = "irm '$GS_Url?v=$((Get-Date).Ticks)' | iex" }
     else { return $false }
     Write-Host ''
     Write-Host '  Glow SMP SS a besoin des droits administrateur pour un scan complet.' -ForegroundColor Yellow
