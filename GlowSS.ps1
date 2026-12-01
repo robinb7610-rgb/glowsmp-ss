@@ -1191,12 +1191,15 @@ $GS_Xaml = @'
                     <TextBlock x:Name="TxtVerdictDetail" Text="Garde Minecraft ouvert pendant tout le scan." Foreground="#C2B8A6" FontSize="13" TextWrapping="Wrap"/>
                     <Grid Margin="0,14,0,0">
                       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                      <Border x:Name="BarreFond" Height="6" Background="#2A2319" CornerRadius="3" VerticalAlignment="Center">
-                        <Border x:Name="Barre" Height="6" CornerRadius="3" HorizontalAlignment="Left" Width="0">
+                      <!-- largeur en proportions (etoiles) : la barre suit la taille de la fenetre -->
+                      <Grid x:Name="BarreGrille" Height="6" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="0*"/><ColumnDefinition Width="100*"/></Grid.ColumnDefinitions>
+                        <Border Grid.ColumnSpan="2" Background="#2A2319" CornerRadius="3"/>
+                        <Border CornerRadius="3">
                           <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#FFE97A" Offset="0"/><GradientStop Color="#F7941D" Offset="1"/></LinearGradientBrush></Border.Background>
                           <Border.Effect><DropShadowEffect Color="#FFB020" BlurRadius="10" ShadowDepth="0" Opacity="0.8"/></Border.Effect>
                         </Border>
-                      </Border>
+                      </Grid>
                       <TextBlock x:Name="TxtPct" Grid.Column="1" Text="0 %" Foreground="#FFD54A" FontFamily="Consolas" FontSize="12" Margin="12,0,0,0" VerticalAlignment="Center"/>
                     </Grid>
                     <TextBlock x:Name="TxtStatut" Text="Démarrage..." Foreground="#8A8174" FontFamily="Consolas" FontSize="11.5" Margin="0,6,0,0"/>
@@ -1465,7 +1468,8 @@ function Invoke-Tick {
     $o = $null; $neuf = $false
     while ($sync.Queue.TryDequeue([ref]$o)) { Add-Ligne $o; $neuf = $true }
     $pct = [Math]::Min(100, $sync.Pct)
-    $ui.Barre.Width = [Math]::Max(0, $ui.BarreFond.ActualWidth * $pct / 100)
+    $ui.BarreGrille.ColumnDefinitions[0].Width = New-Object Windows.GridLength($pct, 'Star')
+    $ui.BarreGrille.ColumnDefinitions[1].Width = New-Object Windows.GridLength((100 - $pct), 'Star')
     $ui.TxtPct.Text = "$pct %"
     $ui.TxtStatut.Text = $sync.Etape
     if ($neuf) { Update-Interface }
@@ -1493,11 +1497,24 @@ function Open-Emplacement([string]$c) {
     elseif ($c -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath (Split-Path $c -Parent))) { Start-Process explorer.exe -ArgumentList ('"' + (Split-Path $c -Parent) + '"') }
 }
 
+function Update-PleinEcran {
+    $w = $script:GS_UI.Win
+    $src = [Windows.PresentationSource]::FromVisual($w)
+    if ($src) {
+        $zone = [Windows.Forms.Screen]::FromHandle((New-Object Windows.Interop.WindowInteropHelper $w).Handle).WorkingArea
+        $m = $src.CompositionTarget.TransformToDevice
+        $w.MaxWidth = $zone.Width / $m.M11 + 14; $w.MaxHeight = $zone.Height / $m.M22 + 14
+    }
+    $max = $w.WindowState -eq 'Maximized'
+    $script:GS_UI.Racine.Margin = $(if ($max) { 7 } else { 0 })
+    $script:GS_UI.BtnMax.Content = [string][char]$(if ($max) { 0xE923 } else { 0xE922 })
+}
+
 function Start-Interface {
-    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
     $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader ([xml]$GS_Xaml)))
     $ui = @{ Win = $win }
-    foreach ($n in 'Racine', 'Nav', 'TxtMachine', 'TxtDroits', 'TxtJeu', 'TxtVersion', 'BtnMin', 'BtnMax', 'BtnFermer', 'BoxVerdict', 'LueurEffet', 'RondVerdict', 'IconeVerdict', 'TxtVerdict', 'TxtVerdictDetail', 'TxtStatut', 'TxtPct', 'BarreFond', 'Barre', 'BtnCopier', 'BtnOuvrir', 'BtnRelancer', 'StatRouge', 'StatOrange', 'StatCheats', 'StatCheatsNoms', 'StatMods', 'StatUsb', 'TxtVue', 'TxtNb', 'Liste', 'TxtPied') { $ui[$n] = $win.FindName($n) }
+    foreach ($n in 'Racine', 'Nav', 'TxtMachine', 'TxtDroits', 'TxtJeu', 'TxtVersion', 'BtnMin', 'BtnMax', 'BtnFermer', 'BoxVerdict', 'LueurEffet', 'RondVerdict', 'IconeVerdict', 'TxtVerdict', 'TxtVerdictDetail', 'TxtStatut', 'TxtPct', 'BarreGrille', 'BtnCopier', 'BtnOuvrir', 'BtnRelancer', 'StatRouge', 'StatOrange', 'StatCheats', 'StatCheatsNoms', 'StatMods', 'StatUsb', 'TxtVue', 'TxtNb', 'Liste', 'TxtPied') { $ui[$n] = $win.FindName($n) }
     $script:GS_UI = $ui
     $ui.TxtMachine.Text = "$env:COMPUTERNAME / $env:USERNAME"
     $ui.TxtVersion.Text = "v$GS_Version"
@@ -1507,8 +1524,10 @@ function Start-Interface {
     $ui.BtnMin.Add_Click({ $script:GS_UI.Win.WindowState = 'Minimized' })
     $ui.BtnMax.Add_Click({ $w = $script:GS_UI.Win; $w.WindowState = $(if ($w.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' }) })
     $ui.BtnFermer.Add_Click({ $script:GS_UI.Win.Close() })
-    # fenetre sans bordure Windows : en plein ecran elle deborde de quelques pixels, on compense
-    $win.Add_StateChanged({ $m = $script:GS_UI.Win.WindowState -eq 'Maximized'; $script:GS_UI.Racine.Margin = $(if ($m) { 7 } else { 0 }); $script:GS_UI.BtnMax.Content = [string][char]$(if ($m) { 0xE923 } else { 0xE922 }) })
+    # fenetre sans bordure Windows : en plein ecran elle couvrirait la barre des taches (et deborde de 7 px).
+    # On la limite a la zone utile de l'ecran ou elle se trouve (marche aussi avec plusieurs ecrans).
+    $win.Add_StateChanged({ Update-PleinEcran })
+    $win.Add_LocationChanged({ if ($script:GS_UI.Win.WindowState -ne 'Maximized') { Update-PleinEcran } })
     $ui.Nav.Add_SelectionChanged({ if (-not $script:GS_MajNav -and $script:GS_UI.Nav.SelectedItem) { $script:GS_Vue = $script:GS_UI.Nav.SelectedItem.Cle; Update-Liste } })
     $ui.Liste.Add_MouseDoubleClick({ $i = $script:GS_UI.Liste.SelectedItem; if ($i) { Open-Emplacement $i.Ouvrir } })
     $ui.Liste.Add_MouseRightButtonUp({ $i = $script:GS_UI.Liste.SelectedItem; if ($i) { [Windows.Clipboard]::SetText((@($i.Titre, $i.Detail, $i.Chemin) | Where-Object { $_ }) -join "`r`n") } })
