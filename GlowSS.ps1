@@ -522,6 +522,9 @@ function Invoke-ScanSysteme {
     Add-Res Systeme INFO 'PC / session' "$env:COMPUTERNAME / $env:USERNAME"
     Add-Res Systeme INFO 'Windows' "$($os.Caption) ($($os.Version))"
     Set-Stat Admin $GS_Admin
+    # Empreinte anonyme du PC (hachage de l'identifiant Windows) : le bot repere un meme PC scanne pour plusieurs joueurs
+    $guid = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid
+    if ($guid) { Set-Stat PcId (-join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("glowsmp:$guid")) | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') })) }
     if ($GS_Admin) { Add-Res Systeme OK 'Mode administrateur' 'Scan complet.' }
     else { Add-Res Systeme ORANGE 'PAS en administrateur' 'BAM et Prefetch (programmes lancés) ne sont pas lus. Relance PowerShell en administrateur pour un scan complet.' }
     $up = (Get-Date) - $os.LastBootUpTime
@@ -603,7 +606,7 @@ function Invoke-ScanUsb {
 
 function Invoke-ScanJeu {
     Set-Etape 22 'Minecraft (injection)...'
-    $script:GS_JeuxPids = @(); $script:GS_DossiersJeu = @(); $script:GS_DossiersActifs = @()
+    $script:GS_JeuxPids = @(); $script:GS_DossiersJeu = @(); $script:GS_DossiersActifs = @(); $script:GS_Comptes = @()
     $javas = @(Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'")
     $jeux = @($javas | Where-Object { $_.CommandLine -match $GS_RegexJeu })
     if (-not $jeux.Count) {
@@ -621,6 +624,12 @@ function Invoke-ScanJeu {
         $age = (Get-Date) - $p.CreationDate
         $ver = $(if ($cmd -match '--version\s+(\S+)') { $Matches[1] } else { '?' })
         Add-Res Jeu INFO "Minecraft ouvert ($t) - version $ver" ('Lancé depuis ' + (Format-Duree $age) + ' | ' + $p.ExecutablePath) $p.ExecutablePath
+        # Compte Minecraft connecte dans ce jeu (donne par le launcher) : le bot verifie que c'est bien celui du joueur
+        $pseudo = $(if ($cmd -match '--username\s+(\S+)') { $Matches[1] }); $uuid = $(if ($cmd -match '--uuid\s+([0-9a-fA-F-]{32,36})') { $Matches[1] })
+        if ($pseudo -or $uuid) {
+            $script:GS_Comptes += [pscustomobject]@{ nom = $pseudo; uuid = $uuid }
+            Add-Res Jeu INFO "Compte Minecraft connecté : $pseudo" "UUID $uuid"
+        } else { Add-Res Jeu ORANGE 'Compte Minecraft du jeu introuvable' 'Le launcher ne donne pas le pseudo : le staff doit vérifier à la main que c''est bien le compte du joueur.' }
         if ($age.TotalMinutes -lt 5) { Add-Res Jeu ORANGE 'Jeu relancé juste avant le scan' "Démarré il y a $([int]$age.TotalMinutes) min : relancer le jeu efface sa mémoire (et un cheat injecté)." }
         if ($cmd -match '--gameDir\s+(?:"([^"]+)"|(\S+))') {
             $gd = $Matches[1] + $Matches[2]; $script:GS_DossiersJeu += $gd
@@ -709,6 +718,7 @@ function Invoke-ScanJeu {
         $lu = 0L; $err = $null
         foreach ($x in @(Get-Trouves ($GS_ChTout.Memoire([int]$p.ProcessId, 2GB, 15, [ref]$lu, [ref]$err)) $GS_InfosTout $GS_MotifsTout)) { Add-Cheat Jeu $x "programme Java PID $($p.ProcessId)" $p.ExecutablePath }
     }
+    Set-Stat Comptes @($script:GS_Comptes)
 
     # Fenetres invisibles sur les captures (menus de cheat "stream-proof")
     Set-Etape 48 'Fenêtres cachées aux captures...'
@@ -1494,6 +1504,8 @@ function Send-Rapport {
         run = $script:GS_Run; jeuOuvert = [bool]$st.JeuDebut
         # age du jeu mesure maintenant, sur ce PC : le bot en deduit l'heure de demarrage sans dependre de l'horloge du joueur
         jeuDepuisSec = $(if ($st.JeuDebut) { [int]((Get-Date) - $st.JeuDebut).TotalSeconds } else { $null })
+        comptes = @($st.Comptes | Where-Object { $_ } | ForEach-Object { [ordered]@{ nom = $_.nom; uuid = $_.uuid } })
+        pcId = $st.PcId
         cheats = @($sur | ForEach-Object { [ordered]@{
             nom = $_.Cheat; endroits = [Math]::Max(1, $_.Lieux.Count); preuve = $_.Detail
             # ou il a ete trouve : envoye au joueur en MP avec son ban (preuves)
