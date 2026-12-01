@@ -609,7 +609,11 @@ function Invoke-ScanJeu {
     if (-not $jeux.Count) {
         Set-Stat Jeu 'FERME'
         Add-Res Jeu ROUGE 'Minecraft n''est PAS lancé' 'Le joueur doit garder le jeu ouvert pendant tout le SS (fermer le jeu = esquive de SS). Injection et mémoire non vérifiées : fais-le relancer puis relance le scan.'
-    } else { Set-Stat Jeu ('Ouvert (PID ' + (($jeux | ForEach-Object ProcessId) -join ', ') + ')') }
+    } else {
+        Set-Stat Jeu ('Ouvert (PID ' + (($jeux | ForEach-Object ProcessId) -join ', ') + ')')
+        # heure de demarrage du plus ancien Minecraft ouvert : le bot verifie qu'il n'a pas ete relance pendant le SS
+        Set-Stat JeuDebut (($jeux | ForEach-Object CreationDate | Sort-Object | Select-Object -First 1))
+    }
 
     foreach ($p in $jeux) {
         $script:GS_JeuxPids += $p.ProcessId
@@ -915,7 +919,7 @@ try {
     Invoke-ScanFichiers
     # Le jeu a-t-il ete ferme pendant le scan ?
     foreach ($id in $script:GS_JeuxPids) {
-        if (-not (Get-Process -Id $id)) { Add-Res Jeu ROUGE 'Minecraft a été FERME pendant le scan' "Le jeu (PID $id) s'est ferme pendant le SS : esquive de SS ?"; Set-Stat Jeu 'FERME pendant le scan' }
+        if (-not (Get-Process -Id $id)) { Add-Res Jeu ROUGE 'Minecraft a été FERME pendant le scan' "Le jeu (PID $id) s'est ferme pendant le SS : esquive de SS ?"; Set-Stat Jeu 'FERME pendant le scan'; Set-Stat JeuDebut $null }
     }
     Set-Etape 100 'Scan termine.'
 } catch {
@@ -1457,6 +1461,17 @@ function Start-ScanUi {
     foreach ($b in 'BtnCopier', 'BtnOuvrir', 'BtnRelancer') { $ui[$b].IsEnabled = $false }
     Set-Verdict 'SCAN EN COURS' '#FFD54A' 0xE721 'Garde Minecraft ouvert pendant tout le scan.'
     $ui.TxtPied.Text = ''
+    # Annonce le lancement dans le salon SS : le premier lancement reserve le code (un 2e serait refuse par le bot)
+    if ($script:GS_Webhook) {
+        $script:GS_Run = [guid]::NewGuid().ToString('N').Substring(0, 12)
+        $depart = [ordered]@{ username = 'Glow SMP SS'; content = "Scan lancé · run:$($script:GS_Run)"; allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+        try { [void](Invoke-RestMethod $script:GS_Webhook -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($depart)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 20 -ErrorAction Stop) }
+        catch {
+            Set-Verdict 'CODE REFUSÉ' '#FF5A5F' 0xE7BA 'Ton code ne marche plus (déjà utilisé ou expiré) : demande un nouveau scan au staff Glow SMP.'
+            $ui.TxtStatut.Text = 'Scan non lancé.'
+            return
+        }
+    }
     $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.Open()
     $rs.SessionStateProxy.SetVariable('GS_Sync', $script:GS_Sync)
     $script:GS_Ps = [powershell]::Create(); $script:GS_Ps.Runspace = $rs
@@ -1476,6 +1491,9 @@ function Send-Rapport {
         version = $GS_Version; verdict = $script:GS_Verdict
         rouge = @($script:GS_Tous | Where-Object Niveau -eq 'ROUGE').Count; orange = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE').Count
         admin = [bool]$st.Admin; jeu = "$($st.Jeu)"; pc = "$env:COMPUTERNAME / $env:USERNAME"; duree = [int]((Get-Date) - $script:GS_Debut).TotalSeconds
+        run = $script:GS_Run; jeuOuvert = [bool]$st.JeuDebut
+        # age du jeu mesure maintenant, sur ce PC : le bot en deduit l'heure de demarrage sans dependre de l'horloge du joueur
+        jeuDepuisSec = $(if ($st.JeuDebut) { [int]((Get-Date) - $st.JeuDebut).TotalSeconds } else { $null })
         cheats = @($sur | ForEach-Object { [ordered]@{ nom = $_.Cheat; endroits = [Math]::Max(1, $_.Lieux.Count); preuve = $_.Detail } })
         alertes = @($script:GS_Tous | Where-Object { $_.Niveau -eq 'ROUGE' -and $sur -notcontains $_ } | Select-Object -First 10 | ForEach-Object Titre)
         aVerifier = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE' | Select-Object -First 10 | ForEach-Object Titre)
@@ -1487,7 +1505,7 @@ function Send-Rapport {
         $c
     }
     $mp = New-Object System.Net.Http.MultipartFormDataContent
-    $payload = [ordered]@{ username = 'Glow SMP SS'; content = "Rapport du scan : **$($script:GS_Verdict)**"; allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+    $payload = [ordered]@{ username = 'Glow SMP SS'; content = "Rapport du scan : **$($script:GS_Verdict)** · run:$($script:GS_Run)"; allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
     $mp.Add((New-Object System.Net.Http.StringContent($payload, [Text.Encoding]::UTF8, 'application/json')), 'payload_json')
     $mp.Add((& $fichier (Get-Rapport) 'text/plain'), 'files[0]', 'rapport.txt')
     $mp.Add((& $fichier ($resume | ConvertTo-Json -Depth 5) 'application/json'), 'files[1]', 'resultat.json')
