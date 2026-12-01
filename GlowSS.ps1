@@ -642,8 +642,10 @@ function Invoke-ScanJeu {
         foreach ($d in $dlls) {
             $sig = Get-AuthenticodeSignature -LiteralPath $d.FileName
             if ($sig.Status -eq 'Valid') { Add-Res Jeu INFO ('DLL signée dans le jeu : ' + $d.ModuleName) ($sig.SignerCertificate.Subject + ' | ' + $d.FileName) $d.FileName; continue }
-            $niv = $(if ((Test-SurUsb $d.FileName) -or $d.FileName -match '(?i)\\(temp|downloads|t.l.chargements|desktop|bureau)\\') { 'ROUGE' } else { 'ORANGE' })
-            [void](Test-Fichier Jeu $d.FileName 'DLL NON signée injectée dans le jeu :' $niv)
+            # fausse extension (.tmp...) = DLL deguisee, technique typique des injecteurs
+            $deguise = $d.FileName -notmatch '(?i)\.dll$'
+            $niv = $(if ($deguise -or (Test-SurUsb $d.FileName) -or $d.FileName -match '(?i)\\(temp|downloads|t.l.chargements|desktop|bureau)\\') { 'ROUGE' } else { 'ORANGE' })
+            [void](Test-Fichier Jeu $d.FileName $(if ($deguise) { 'DLL DÉGUISÉE injectée dans le jeu :' } else { 'DLL NON signée injectée dans le jeu :' }) $niv)
         }
         if (-not $dlls.Count) { Add-Res Jeu OK "DLL du jeu : $($mods.Count) vérifiées, aucune etrangere" }
 
@@ -1525,14 +1527,17 @@ function Start-Interface {
 # on se relance tout seul en administrateur (Windows demande "Oui" au joueur).
 function Start-EnAdmin {
     if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $false }
-    if ($PSCommandPath) { $src = "[IO.File]::ReadAllText('" + $PSCommandPath.Replace("'", "''") + "', [Text.Encoding]::UTF8) | iex" }
-    elseif ($GS_Url -notmatch 'TON_COMPTE') { $src = "irm '$GS_Url?v=$((Get-Date).Ticks)' | iex" }
-    else { return $false }
     Write-Host ''
     Write-Host '  Glow SMP SS a besoin des droits administrateur pour un scan complet.' -ForegroundColor Yellow
     Write-Host '  Windows va demander l''autorisation : clique sur OUI.' -ForegroundColor Yellow
     try {
-        Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile', '-Command', $src -ErrorAction Stop
+        # Pas de "irm ... | iex" dans la ligne de commande : l'antivirus prend cette forme pour un virus.
+        # On copie le script dans le dossier Temp (supprime a la fin) et on le relance en admin depuis ce fichier.
+        if ($PSCommandPath) { $code = [IO.File]::ReadAllText($PSCommandPath, [Text.Encoding]::UTF8) }
+        else { $code = Invoke-RestMethod $GS_Url -ErrorAction Stop }
+        $fichier = Join-Path $env:TEMP 'GlowSMP-SS.ps1'
+        if ($PSCommandPath -ne $fichier) { [IO.File]::WriteAllText($fichier, $code, (New-Object Text.UTF8Encoding $true)) }
+        Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $fichier + '"') -ErrorAction Stop
         Write-Host '  Le scan s''ouvre dans une nouvelle fenetre. Tu peux fermer celle-ci.' -ForegroundColor Green
         return $true
     } catch {
@@ -1548,4 +1553,6 @@ if (-not (Start-EnAdmin)) {
         $GS_Sync = $null
         & $GS_CodeScan
     }
+    # copie temporaire creee pour la relance en admin : on la supprime
+    if ($PSCommandPath -and $PSCommandPath -eq (Join-Path $env:TEMP 'GlowSMP-SS.ps1')) { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }
 }
