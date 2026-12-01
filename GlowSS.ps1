@@ -381,6 +381,10 @@ function Find-CheatFichier([string]$Chemin) {
     if ($GS_ChronoFichiers.Elapsed.TotalSeconds -gt 150) { return @() }
     Get-Trouves ($GS_ChTout.Fichier($Chemin, 80MB)) $GS_InfosTout $GS_MotifsTout
 }
+# inject-helper = outil de capture de Medal / OBS (accroche l'enregistrement au jeu) : normal si l'un d'eux est installe
+function Test-OutilCapture([string]$Nom) {
+    $Nom -match '(?i)^inject-helper(32|64)?(-v2)?(\.exe)?$' -and ((Test-Path "$env:LOCALAPPDATA\Medal") -or (Test-Path "$env:ProgramFiles\obs-studio") -or (Test-Path "${env:ProgramFiles(x86)}\obs-studio"))
+}
 function Find-CheatNom([string]$Nom) { foreach ($s in $GS_Sigs) { if ($s.Fichier -and $Nom -match $s.Fichier) { return $s } }; $null }
 function Get-CatSig($Sig, [string]$Cat) { if ($Sig.Type -eq 'Autoclick' -or $Sig.Type -eq 'Macro') { return 'Macros' }; $Cat }
 
@@ -490,7 +494,7 @@ function Test-Fichier([string]$Cat, [string]$Chemin, [string]$Ou, [string]$NivDe
     if ($tr.Count) { foreach ($t in $tr) { Add-Cheat $Cat $t "$Ou $nom" $Chemin $Extra }; return $true }
     $s = Find-CheatNom $nom
     if ($s) { Add-Res (Get-CatSig $s $Cat) ORANGE "Nom de $($s.Nom) : $nom" ("$Ou | le nom correspond a $($s.Nom) ($($GS_TypeTexte[$s.Type])), contenu non reconnu" + $Extra) $Chemin "$($s.Nom) (nom)"; return $true }
-    if ($nom -match $GS_RegexNom) { Add-Res $Cat ORANGE "Nom suspect : $nom" ("$Ou | contient '$($Matches[1])', cheat non identifié" + $Extra) $Chemin; return $true }
+    if ($nom -match $GS_RegexNom -and -not (Test-OutilCapture $nom)) { Add-Res $Cat ORANGE "Nom suspect : $nom" ("$Ou | contient '$($Matches[1])', cheat non identifié" + $Extra) $Chemin; return $true }
     if ($NivDefaut) { Add-Res $Cat $NivDefaut "$Ou $nom" ('rien reconnu dans le fichier' + $Extra) $Chemin; return $true }
     $false
 }
@@ -825,7 +829,7 @@ function Invoke-ScanProgrammes {
             elseif (Test-SurUsb $c) { $n++; [void](Test-Fichier Programmes $c 'Lancé depuis une clé USB :' 'ROUGE' $det) }
             elseif (-not (Test-Path -LiteralPath $c)) {
                 if ($s) { $n++; Add-Res (Get-CatSig $s Programmes) ORANGE "$($s.Nom) lancé puis supprimé : $nom" ("le nom correspond a $($s.Nom)" + $det) $c "$($s.Nom) (nom)" }
-                elseif ($c -notmatch '(?i)\\(Windows|Program Files[^\\]*|AppData\\Local\\Temp|WindowsApps)\\') { $n++; Add-Res Programmes ORANGE ('Programme lancé puis supprimé : ' + $nom) ('A demander au joueur' + $det) $c }
+                elseif ($c -notmatch '(?i)\\(Windows|Program Files[^\\]*|AppData\\Local\\Temp|WindowsApps)\\' -and -not ((Test-OutilCapture $nom) -and $c -match '(?i)\\(Medal|obs-studio)\\')) { $n++; Add-Res Programmes ORANGE ('Programme lancé puis supprimé : ' + $nom) ('A demander au joueur' + $det) $c }
             }
             elseif ($c -notmatch $GS_DossierSysteme -and (Get-AuthenticodeSignature -LiteralPath $c).Status -ne 'Valid') { if (Test-Fichier Programmes $c 'Programme lancé :' '' $det) { $n++ } }
         }
@@ -840,7 +844,7 @@ function Invoke-ScanProgrammes {
         $exe = $f.Name -replace '-[0-9A-F]{8}\.pf$', ''
         $s = Find-CheatNom $exe
         if ($s) { $n++; Add-Res (Get-CatSig $s Programmes) ORANGE "Prefetch : $($s.Nom) lancé ($exe)" ("dernier lancement " + (Format-Date $f.LastWriteTime)) $f.FullName "$($s.Nom) (nom)" }
-        elseif ($exe -match $GS_RegexNom) { $n++; Add-Res Programmes ORANGE "Prefetch : $exe" ("nom suspect | dernier lancement " + (Format-Date $f.LastWriteTime)) $f.FullName }
+        elseif ($exe -match $GS_RegexNom -and -not (Test-OutilCapture $exe)) { $n++; Add-Res Programmes ORANGE "Prefetch : $exe" ("nom suspect | dernier lancement " + (Format-Date $f.LastWriteTime)) $f.FullName }
     }
     if (-not $n) { Add-Res Programmes OK "Prefetch : $($pf.Count) fichiers, rien de suspect" }
 }
