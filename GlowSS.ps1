@@ -16,7 +16,7 @@
 #  Garder ce fichier en UTF-8 SANS BOM (un BOM casse "irm | iex").
 # =====================================================================
 
-$GS_Version = '2.2'
+$GS_Version = '2.3'
 # Adresse "raw" GitHub de ce fichier : sert a se relancer tout seul en administrateur.
 $GS_Url = 'https://raw.githubusercontent.com/robinb7610-rgb/glowsmp-ss/main/GlowSS.ps1'
 # Code unique donne par le bot Discord (/ss) dans la commande : $GlowCode='...'; irm ... | iex
@@ -344,8 +344,89 @@ public static class GlowNatif {
         return l.ToArray();
     }
 }
+
+// Traces de fichiers supprimes (LECTURE SEULE) : journal du disque NTFS et fichiers Prefetch de Windows
+public static class GlowDisque {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFile(string nom, uint acces, uint partage, IntPtr secu, uint dispo, uint flags, IntPtr modele);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr h, uint code, byte[] entree, int tEntree, byte[] sortie, int tSortie, out int lus, IntPtr ov);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("ntdll.dll")] static extern uint RtlGetCompressionWorkSpaceSize(ushort format, out uint tailleTravail, out uint tailleFragment);
+    [DllImport("ntdll.dll")] static extern uint RtlDecompressBufferEx(ushort format, byte[] sortie, uint tSortie, byte[] entree, uint tEntree, out uint tFinal, byte[] travail);
+
+    // Journal USN du lecteur (ex. "C:") : fichiers supprimes ou renommes depuis "depuis" (FILETIME) dont le nom
+    // correspond a "motif". Lignes "supprime|filetime|nom|" ou "renomme|filetime|nouveau|ancien".
+    // "creation" = date (FILETIME) de creation du journal : un journal tout neuf = journal efface.
+    public static string[] JournalUsn(string lettre, long depuis, string motif, int maxSecondes, out long creation, out string erreur) {
+        creation = 0; erreur = null;
+        List<string> res = new List<string>();
+        IntPtr h = CreateFile(@"\\.\" + lettre, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (h == new IntPtr(-1)) { erreur = "acces refuse (administrateur requis)"; return null; }
+        try {
+            byte[] info = new byte[64]; int lus;
+            if (!DeviceIoControl(h, 0x000900f4, null, 0, info, info.Length, out lus, IntPtr.Zero)) { erreur = "pas de journal sur ce lecteur"; return null; }
+            ulong id = BitConverter.ToUInt64(info, 0);
+            long usn = BitConverter.ToInt64(info, 8), fin = BitConverter.ToInt64(info, 16);
+            creation = (long)id;
+            System.Text.RegularExpressions.Regex rx = new System.Text.RegularExpressions.Regex(motif, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            Dictionary<ulong, string> anciens = new Dictionary<ulong, string>();
+            byte[] entree = new byte[40], buf = new byte[1 << 20];
+            System.Buffer.BlockCopy(BitConverter.GetBytes(0xFFFFFFFFu), 0, entree, 8, 4);
+            System.Buffer.BlockCopy(BitConverter.GetBytes(id), 0, entree, 32, 8);
+            Stopwatch chrono = Stopwatch.StartNew();
+            while (usn < fin) {
+                if (chrono.Elapsed.TotalSeconds > maxSecondes) { erreur = "temps limite atteint (journal lu en partie)"; break; }
+                System.Buffer.BlockCopy(BitConverter.GetBytes(usn), 0, entree, 0, 8);
+                if (!DeviceIoControl(h, 0x000900bb, entree, entree.Length, buf, buf.Length, out lus, IntPtr.Zero) || lus <= 8) break;
+                long suivant = BitConverter.ToInt64(buf, 0);
+                for (int off = 8; off + 60 <= lus; ) {
+                    int len = BitConverter.ToInt32(buf, off);
+                    if (len <= 0) break;
+                    if (BitConverter.ToUInt16(buf, off + 4) == 2) {
+                        ulong frn = BitConverter.ToUInt64(buf, off + 8);
+                        long ts = BitConverter.ToInt64(buf, off + 32);
+                        uint raison = BitConverter.ToUInt32(buf, off + 40);
+                        string nom = Encoding.Unicode.GetString(buf, off + BitConverter.ToUInt16(buf, off + 58), BitConverter.ToUInt16(buf, off + 56));
+                        if (ts >= depuis) {
+                            bool ok = rx.IsMatch(nom);
+                            string ancien;
+                            if ((raison & 0x1000) != 0 && ok) anciens[frn] = nom;                      // RENAME_OLD_NAME
+                            if ((raison & 0x2000) != 0 && anciens.TryGetValue(frn, out ancien)) {     // RENAME_NEW_NAME
+                                if (ancien != nom) res.Add("renomme|" + ts + "|" + nom + "|" + ancien);
+                                anciens.Remove(frn);
+                            }
+                            if ((raison & 0x200) != 0 && ok) res.Add("supprime|" + ts + "|" + nom + "|"); // FILE_DELETE
+                        }
+                    }
+                    off += len;
+                }
+                if (suivant <= usn) break;
+                usn = suivant;
+            }
+        } finally { CloseHandle(h); }
+        return res.ToArray();
+    }
+
+    // Chemins de fichiers cites dans un fichier Prefetch (.pf) : le programme lance et ce qu'il a charge au demarrage.
+    public static string[] Prefetch(string chemin) {
+        byte[] d = File.ReadAllBytes(chemin);
+        if (d.Length > 8 && d[0] == 'M' && d[1] == 'A' && d[2] == 'M') { // compresse (Windows 10 / 11)
+            uint taille = BitConverter.ToUInt32(d, 4), tt, tf, tfinal;
+            if (taille > 64 * 1024 * 1024 || RtlGetCompressionWorkSpaceSize(4, out tt, out tf) != 0) return null;
+            byte[] src = new byte[d.Length - 8], sortie = new byte[taille];
+            System.Buffer.BlockCopy(d, 8, src, 0, src.Length);
+            if (RtlDecompressBufferEx(4, sortie, taille, src, (uint)src.Length, out tfinal, new byte[tt]) != 0) return null;
+            d = sortie;
+        }
+        if (d.Length < 0x70 || d[4] != 'S' || d[5] != 'C' || d[6] != 'C' || d[7] != 'A') return null;
+        uint off = BitConverter.ToUInt32(d, 0x64), lg = BitConverter.ToUInt32(d, 0x68);
+        if (off == 0 || off + lg > d.Length) return null;
+        return Encoding.Unicode.GetString(d, (int)off, (int)lg).Split(new char[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+    }
+}
 '@
-if (-not ('GlowChercheur' -as [type])) { Add-Type -TypeDefinition $GS_Natif }
+if (-not ('GlowDisque' -as [type])) { Add-Type -TypeDefinition $GS_Natif }
 
 # ---------- Index des motifs ----------
 function Convert-Motif([string]$m) {
@@ -441,6 +522,7 @@ function Read-Zip($Zip, $a, [int]$Prof) {
             [void]$a.Noms.Append($txt).Append("`n")
             if ($n -match '(?i)\.mod\.json$|mods\.toml$|mcmod\.info$') { $a.Meta = $true }
             if ($n -eq 'fabric.mod.json' -and $txt -match '"id"\s*:\s*"([^"]+)"') { $a.ModId = $Matches[1] }
+            if ($n -match 'mods\.toml$' -and -not $a.ModId -and $txt -match 'modId\s*=\s*"([^"]+)"') { $a.ModId = $Matches[1] }
             if ($n -match 'MANIFEST' -and $txt -match '(?im)^(Premain-Class|Agent-Class|Launcher-Agent-Class):') { $a.Agent = $true }
         } elseif ($n.EndsWith('.jar') -and $Prof -eq 0) {
             if ($n -match '(?i)imgui') { $a.ImGui = $true }
@@ -531,7 +613,7 @@ function Invoke-ScanSysteme {
     if ($up.TotalMinutes -lt 15) { Add-Res Systeme ORANGE 'PC redémarré il y a moins de 15 min' ('Démarré le ' + (Format-Date $os.LastBootUpTime) + ' : un redemarrage efface la mémoire et des traces.') }
     else { Add-Res Systeme INFO 'Démarrage du PC' ((Format-Date $os.LastBootUpTime) + ' (il y a ' + (Format-Duree $up) + ')') }
     Add-Res Systeme INFO 'Base de cheats' "$($GS_Sigs.Count) cheats connus, $($GS_MotifsTout.Count) traces recherchées."
-    Add-Res Systeme INFO 'Confidentialité' 'Lecture seule. Seul ce rapport est envoyé, dans le salon SS du joueur. L''antivirus n''est pas touché.'
+    Add-Res Systeme INFO 'Confidentialité' 'Lecture seule. Envoyés : ce rapport (salon SS du joueur) et les empreintes des mods (Modrinth). L''antivirus n''est pas touché.'
 }
 
 function Invoke-ScanTraces {
@@ -741,7 +823,7 @@ function Invoke-ScanMods {
     $script:GS_DossiersJeu += "$env:APPDATA\.minecraft"
     $script:GS_DossiersJeu += @(Get-Item "$env:APPDATA\ModrinthApp\profiles\*", "$env:APPDATA\com.modrinth.theseus\profiles\*", "$env:USERPROFILE\curseforge\minecraft\Instances\*", "$env:APPDATA\PrismLauncher\instances\*\*minecraft", "$env:APPDATA\.feather\*", "$env:USERPROFILE\.lunarclient\offline\multiver" -Force | Where-Object PSIsContainer | ForEach-Object FullName)
     $script:GS_DossiersJeu = @($script:GS_DossiersJeu | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { (Get-Item -LiteralPath $_ -Force).FullName } | Sort-Object -Unique)
-    $script:GS_ModIds = @{}
+    $script:GS_ModIds = @{}; $script:GS_JarsMods = @()
     $total = 0; $alertes = 0
     $dossiersCheat = @{ 'meteor-client' = 'Meteor Client'; 'wurst' = 'Wurst'; 'liquidbounce' = 'LiquidBounce'; 'rusherhack' = 'RusherHack'; 'thunderhack' = 'ThunderHack'; 'futureclient' = 'Future'; 'impact' = 'Impact'; 'aristois' = 'Aristois'; 'konas' = 'Konas'; 'novoline' = 'Novoline'; 'sigma' = 'Sigma'; 'rise' = 'Rise'; 'bleach' = 'BleachHack'; 'boze' = 'Boze'; 'vape' = 'Vape V4'; 'argon' = 'Argon'; 'prestige' = 'Prestige' }
     foreach ($dj in $script:GS_DossiersJeu) {
@@ -759,6 +841,7 @@ function Invoke-ScanMods {
             $a = Write-Jar Mods $j.FullName $true 'Mod'
             if ($a.ModId) { $ids[$a.ModId] = 1 }
             if ($a.Trouves.Count -or $a.Niveau) { $alertes++ }
+            $script:GS_JarsMods += [pscustomobject]@{ Chemin = $j.FullName; Nom = $j.Name; ModId = $a.ModId; Signale = [bool]($a.Trouves.Count -or $a.Niveau); Sha1 = (Get-FileHash -LiteralPath $j.FullName -Algorithm SHA1).Hash.ToLower() }
         }
         $script:GS_ModIds[$dj.ToLower()] = $ids
         # Jars de version : un client modifie (cheat colle dans le jar du jeu) se cache ici
@@ -771,7 +854,36 @@ function Invoke-ScanMods {
     $lp = "$env:APPDATA\.minecraft\launcher_profiles.json"
     if ((Read-Log $lp) -match '"javaArgs"\s*:\s*"([^"]*-javaagent[^"]*)"') { $alertes++; Add-Res Mods ORANGE 'Agent Java dans un profil du launcher Minecraft' $Matches[1] $lp }
     Set-Stat Mods $total
+    Test-Modrinth @($script:GS_JarsMods | Where-Object Sha1)
     if (-not $alertes) { Add-Res Mods OK "$total mod(s) analysé(s), aucun suspect" }
+}
+
+# Chaque mod est compare a Modrinth (site officiel des mods) grace a son empreinte SHA-1 (seule chose envoyee).
+# Un jar qui porte l'identifiant d'un vrai mod Modrinth sans etre le fichier publie = mod modifie (cheat cache dedans ?).
+function Test-Modrinth($Jars) {
+    if (-not $Jars.Count) { return }
+    $ua = @{ 'User-Agent' = 'GlowSMP-SS (outil de screenshare anti-cheat)' }
+    try {
+        $corps = @{ hashes = @($Jars | ForEach-Object Sha1 | Sort-Object -Unique); algorithm = 'sha1' } | ConvertTo-Json -Compress
+        $vers = Invoke-RestMethod 'https://api.modrinth.com/v2/version_files' -Method Post -Body $corps -ContentType 'application/json' -Headers $ua -TimeoutSec 20 -ErrorAction Stop
+    } catch { Add-Res Mods INFO 'Vérification Modrinth impossible' "Pas d'accès à Modrinth : $($_.Exception.Message)"; return }
+    $connus = @{}
+    foreach ($p in $vers.PSObject.Properties) { $connus[$p.Name] = $p.Value.project_id }
+    $inconnus = @($Jars | Where-Object { -not $connus[$_.Sha1] })
+    $ids = @($inconnus | Where-Object { $_.ModId -and -not $_.Signale } | ForEach-Object { $_.ModId.ToLower() } | Sort-Object -Unique)
+    $projets = @{}
+    if ($ids.Count) {
+        try {
+            $uri = 'https://api.modrinth.com/v2/projects?ids=' + [Uri]::EscapeDataString('["' + ($ids -join '","') + '"]')
+            foreach ($pr in @(Invoke-RestMethod $uri -Headers $ua -TimeoutSec 20 -ErrorAction Stop)) { $projets[$pr.slug.ToLower()] = $pr.title }
+        } catch { }
+    }
+    $modifies = @($inconnus | Where-Object { $_.ModId -and -not $_.Signale -and $projets[$_.ModId.ToLower()] })
+    foreach ($j in $modifies) {
+        Add-Res Mods ORANGE "Mod non officiel : $($j.Nom)" ("Se présente comme « $($projets[$j.ModId.ToLower()]) » mais ce n'est pas le fichier publié sur Modrinth : version modifiée (cheat caché dedans ?) ou téléchargée ailleurs (CurseForge, version de test).") $j.Chemin
+    }
+    $autres = @($inconnus | Where-Object { -not $_.Signale -and $modifies -notcontains $_ })
+    Add-Res Mods INFO "Modrinth : $($Jars.Count - $inconnus.Count) mod(s) officiel(s) sur $($Jars.Count)" $(if ($autres.Count) { 'Inconnus de Modrinth (CurseForge, autre site ou fait maison) : ' + (($autres | Select-Object -First 15 | ForEach-Object Nom) -join ', ') + $(if ($autres.Count -gt 15) { ' ...' }) })
 }
 
 function Invoke-ScanLogs {
@@ -874,6 +986,138 @@ function Invoke-ScanProgrammes {
     if (-not $n) { Add-Res Programmes OK "Prefetch : $($pf.Count) fichiers, rien de suspect" }
 }
 
+# Fichiers supprimes : un tricheur qui efface son cheat juste avant le SS laisse quand meme des traces.
+#  - le journal du disque (NTFS) note chaque fichier supprime ou renomme, avec l'heure ;
+#  - le Prefetch de Windows garde le chemin complet des programmes lances (meme supprimes, meme sur une cle retiree).
+function Invoke-ScanSupprimes {
+    Set-Etape 82 'Fichiers supprimés (journal du disque)...'
+    if (-not $GS_Admin) { Add-Res Supprimes ORANGE 'Fichiers supprimés non vérifiés' 'Il faut lancer le scan en administrateur.'; return }
+    $n = 0
+    $maintenant = Get-Date
+    $installe = (Get-CimInstance Win32_OperatingSystem).InstallDate
+
+    # 1. Journal du disque : .jar / .exe / .dll / archives supprimes ou renommes depuis 48 h
+    foreach ($ld in @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3 AND FileSystem='NTFS'")) {
+        $creation = 0L; $err = $null
+        $lignes = [GlowDisque]::JournalUsn($ld.DeviceID, $GS_Depuis.ToFileTime(), '\.(jar|exe|dll|zip|rar|7z|ahk|bat)$', 40, [ref]$creation, [ref]$err)
+        if ($null -eq $lignes) { Add-Res Supprimes INFO "Journal du disque $($ld.DeviceID) illisible" $err; continue }
+        $cree = $(if ($creation -gt 0) { try { [DateTime]::FromFileTime($creation) } catch { $null } })
+        if ($cree -and $cree -gt $GS_Depuis -and $cree -lt $maintenant.AddDays(1) -and $installe -lt $maintenant.AddDays(-7)) {
+            $n++; Add-Res Supprimes ROUGE "Journal du disque $($ld.DeviceID) effacé" ("Recréé le " + (Format-Date $cree) + " : quelqu'un a vidé l'historique des fichiers supprimés (technique anti-SS).")
+        }
+        $vus = @{}; $jars = @(); $exes = @()
+        foreach ($l in $lignes) {
+            $p = $l.Split('|', 4); $quand = [DateTime]::FromFileTime([long]$p[1]); $nom = $p[2]; $ancien = $p[3]
+            if ($vus["$($p[0])|$nom|$ancien"]) { continue }
+            $vus["$($p[0])|$nom|$ancien"] = 1
+            $det = "$($ld.DeviceID) | " + (Format-Date $quand)
+            if ($p[0] -eq 'renomme') {
+                $s = Find-CheatNom $ancien
+                if ($s -or $ancien -match $GS_RegexNom) { $n++; Add-Res Supprimes ROUGE "Fichier de cheat renommé : $ancien -> $nom" ("Renommé pour être caché. $det") '' $(if ($s) { "$($s.Nom) (nom)" }) }
+                continue
+            }
+            $s = Find-CheatNom $nom
+            if (Test-OutilCapture $nom) { continue }
+            if ($s) { $n++; Add-Res (Get-CatSig $s Supprimes) ROUGE "$($s.Nom) supprimé : $nom" ("Fichier supprimé ; le nom correspond à $($s.Nom) ($($GS_TypeTexte[$s.Type])). $det") '' "$($s.Nom) (nom)" }
+            elseif ($nom -match $GS_RegexNom) { $n++; Add-Res Supprimes ORANGE "Fichier suspect supprimé : $nom" "Nom suspect ('$($Matches[1])'). $det" }
+            elseif ($nom -match '(?i)\.jar$' -and ($maintenant - $quand).TotalMinutes -lt 60) { $n++; Add-Res Supprimes ORANGE "Mod supprimé juste avant le scan : $nom" ("Supprimé il y a $([int]($maintenant - $quand).TotalMinutes) min : demander au joueur ce que c'était. $det") }
+            if ($nom -match '(?i)\.jar$') { $jars += $nom } elseif ($nom -match '(?i)\.(exe|dll)$') { $exes += $nom }
+        }
+        if ($jars.Count -or $exes.Count) {
+            Add-Res Supprimes INFO "$($ld.DeviceID) : $($jars.Count) .jar et $($exes.Count) .exe/.dll supprimés depuis $GS_Heures h" ((@($jars | Select-Object -Unique -First 15) + @($exes | Select-Object -Unique -First 10)) -join ', ')
+        }
+        if ($err) { Add-Res Supprimes INFO "Journal du disque $($ld.DeviceID) : $err" }
+    }
+
+    # 2. Prefetch : chemin complet des programmes lances ces 7 derniers jours (30 jours pour un nom de cheat)
+    Set-Etape 83 'Fichiers supprimés (Prefetch)...'
+    $series = @{}
+    foreach ($ld in @(Get-CimInstance Win32_LogicalDisk)) { if ($ld.VolumeSerialNumber) { $series[$ld.VolumeSerialNumber.ToLower()] = $ld.DeviceID } }
+    $vus = @{}
+    foreach ($pf in @(Get-ChildItem 'C:\Windows\Prefetch' -Filter *.pf -Force | Where-Object { $_.LastWriteTime -gt $maintenant.AddDays(-30) })) {
+        $exe = $pf.Name -replace '-[0-9A-F]{8}\.pf$', ''
+        $chemins = [GlowDisque]::Prefetch($pf.FullName)
+        if (-not $chemins) { continue }
+        $recent = $pf.LastWriteTime -gt $maintenant.AddDays(-7)
+        $quand = ' | dernier lancement ' + (Format-Date $pf.LastWriteTime)
+        foreach ($c in $chemins) {
+            if ($c -notmatch '^\\VOLUME\{[0-9a-f]+-([0-9a-f]{8})\}(\\.*)$') { continue }
+            $lettre = $series[$Matches[1]]; $reste = $Matches[2]
+            $nom = Split-Path $reste -Leaf
+            $estExe = $nom -eq $exe
+            # Java (Minecraft) : DLL / jar charges au demarrage depuis une cle retiree, Temp ou Telechargements
+            $java = $exe -match '^JAVAW?\.EXE$' -and -not $estExe -and $nom -match '(?i)\.(dll|jar)$' -and $nom -notmatch $GS_RegexDllOk
+            if (-not ($estExe -or $java) -or $vus[$c]) { continue }
+            $vus[$c] = 1
+            $plein = $(if ($lettre) { $lettre + $reste } else { $null })
+            if ($plein -match $GS_RegexTheseus) { continue } # agent normal du Modrinth App
+            $s = Find-CheatNom $nom
+            $quoi = $(if ($java) { "Chargé par Minecraft (Java) au démarrage : $nom" } else { "Programme $nom" })
+            if (-not $lettre) {
+                if ($recent -or $s) { $n++; Add-Res Supprimes ROUGE "$quoi : lancé depuis un lecteur qui n'est plus branché" ("Clé USB ou disque retiré (Prefetch)$quand$(if ($s) { " | le nom correspond à $($s.Nom)" })") $c $(if ($s) { "$($s.Nom) (nom)" }) }
+            } elseif (-not (Test-Path -LiteralPath $plein)) {
+                if ($s) { $n++; Add-Res (Get-CatSig $s Supprimes) ROUGE "$($s.Nom) lancé puis supprimé : $nom" ("D'après le Prefetch$quand") $plein "$($s.Nom) (nom)" }
+                elseif ($recent -and $plein -notmatch '(?i)\\(Windows|Program Files[^\\]*|ProgramData|AppData\\Local\\Temp|WindowsApps)\\' -and -not (Test-OutilCapture $nom) -and -not (Test-MisAJour $plein)) { $n++; Add-Res Supprimes ORANGE "$quoi : lancé puis supprimé" ("Le fichier n'existe plus$quand") $plein }
+            } elseif ($java -and $plein -match '(?i)\\(temp|downloads|t.l.chargements|desktop|bureau)\\') {
+                $n++; [void](Test-Fichier Supprimes $plein "$quoi (dossier anormal) :" 'ORANGE' $quand)
+            }
+        }
+    }
+    if (-not $n) { Add-Res Supprimes OK 'Aucun cheat supprimé trouvé' "Journal du disque (48 h) et Prefetch (7 à 30 jours) vérifiés." }
+}
+
+# Programme mis a jour (Discord, Medal...) : l'ancienne version est supprimee mais le meme .exe existe a cote
+# (ex. Discord\app-1.0.9269\Discord.exe supprime, Discord\app-1.0.9270\Discord.exe present).
+function Test-MisAJour([string]$Chemin) {
+    $parent = Split-Path (Split-Path $Chemin -Parent) -Parent
+    $parent -and (Test-Path -LiteralPath $parent) -and @(Get-ChildItem -LiteralPath $parent -Recurse -Depth 2 -Filter (Split-Path $Chemin -Leaf) -File -Force | Select-Object -First 1).Count
+}
+
+# Script AutoHotkey : un clic en boucle = autoclick
+function Test-ScriptAhk($f) {
+    $txt = Read-Log $f.FullName
+    $clic = $txt -match '(?im)^\s*(Click|MouseClick|ControlClick)\b|\{(L|R)Button( down| up)?\}|SendInput[^\r\n]*(Click|Button)'
+    $boucle = $txt -match '(?im)^\s*(Loop|While|SetTimer)\b'
+    $det = 'modifié le ' + (Format-Date $f.LastWriteTime)
+    if ($clic -and $boucle) { Add-Res Macros ROUGE "Script AutoHotkey d'autoclick : $($f.Name)" ("Il clique en boucle tout seul. $det") $f.FullName 'Autoclicker (AutoHotkey)' }
+    elseif ($clic) { Add-Res Macros ORANGE "Script AutoHotkey qui clique : $($f.Name)" ("Clics automatiques (sans boucle trouvée) : à ouvrir avec le joueur. $det") $f.FullName }
+    else { Add-Res Macros INFO "Script AutoHotkey : $($f.Name)" ("Pas de clic automatique trouvé. $det") $f.FullName }
+}
+
+# Macros enregistrees dans les logiciels des souris gaming (un clic = plusieurs clics, anti-recul...)
+function Invoke-ScanMacros {
+    Set-Etape 84 'Macros des souris...'
+    $n = 0
+    # Logitech (G HUB et Logitech Gaming Software) : scripts Lua. Ces fonctions font cliquer / bouger la souris toute seule.
+    $ch = [GlowChercheur]::new([string[]]@('PressMouseButton', 'ReleaseMouseButton', 'PressAndReleaseMouseButton', 'MoveMouseRelative', 'OnEvent('))
+    $logitech = @(Get-ChildItem "$env:LOCALAPPDATA\LGHUB", "$env:LOCALAPPDATA\Logitech\Logitech Gaming Software" -Recurse -Depth 4 -File -Force -Include *.db, *.db-wal, *.json, *.lua, *.xml)
+    foreach ($f in $logitech) {
+        $nb = $ch.Fichier($f.FullName, 200MB)
+        if (-not $nb) { continue }
+        $clic = $nb[0] + $nb[1] + $nb[2]; $bouge = $nb[3]
+        $marque = $(if ($f.FullName -match 'LGHUB') { 'Logitech G HUB' } else { 'Logitech Gaming Software' })
+        if ($clic) { $n++; Add-Res Macros ROUGE "$marque : script qui fait cliquer la souris tout seul" ("Script Lua avec des clics automatiques ($clic) : un autoclick caché dans la souris." + $(if ($bouge) { " Il bouge aussi la souris ($bouge) : anti-recul / aide à la visée possible." })) $f.FullName 'Macro souris (autoclick)' }
+        elseif ($bouge) { $n++; Add-Res Macros ROUGE "$marque : script qui bouge la souris tout seul" "Script Lua qui déplace la souris ($bouge) : anti-recul / aide à la visée possible." $f.FullName 'Macro souris' }
+        elseif ($nb[4]) { $n++; Add-Res Macros ORANGE "$marque : script Lua" 'Un script est enregistré dans le logiciel de la souris : à regarder avec le joueur.' $f.FullName }
+    }
+    # Autres marques : fichiers de macros enregistres
+    $marques = [ordered]@{
+        'Razer Synapse' = @("$env:LOCALAPPDATA\Razer", "$env:ProgramData\Razer")
+        'Corsair iCUE'  = @("$env:APPDATA\Corsair", "$env:ProgramData\Corsair")
+        'SteelSeries GG' = @("$env:ProgramData\SteelSeries")
+        'Bloody'        = @("${env:ProgramFiles(x86)}\Bloody7", "$env:ProgramFiles\Bloody7")
+        'Glorious Core' = @("$env:APPDATA\Glorious Core", "$env:LOCALAPPDATA\Glorious Core")
+    }
+    foreach ($m in $marques.Keys) {
+        $fic = @(Get-ChildItem $marques[$m] -Recurse -Depth 7 -File -Force | Where-Object { $_.Name -match '(?i)macro' -or $_.DirectoryName -match '(?i)\\macros?\\?' } | Sort-Object LastWriteTime -Descending | Select-Object -First 50)
+        if (-not $fic.Count) { continue }
+        $n++
+        $recent = @($fic | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-30) }).Count
+        Add-Res Macros ORANGE "$m : $($fic.Count) fichier(s) de macros" ("Le logiciel de la souris contient des macros ($recent modifiée(s) ces 30 derniers jours). Demande au joueur d'ouvrir $m pour les montrer. | " + (($fic | Select-Object -First 5 | ForEach-Object Name) -join ', ')) $fic[0].DirectoryName 'Macro souris (à vérifier)'
+    }
+    if (-not $n) { Add-Res Macros OK 'Aucune macro de souris trouvée' 'Logitech, Razer, Corsair, SteelSeries, Bloody, Glorious.' }
+}
+
 function Invoke-ScanFichiers {
     Set-Etape 86 'Fichiers récents...'
     $n = 0
@@ -898,7 +1142,7 @@ function Invoke-ScanFichiers {
         foreach ($f in @(Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -Force | Where-Object { ($_.Name -match '(?i)\.(jar|zip)$' -and $_.Length -lt 200MB) -or ($_.Name -match '(?i)\.(exe|dll|ahk)$' -and $_.LastWriteTime -gt $limite) } | Sort-Object LastWriteTime -Descending | Select-Object -First 600)) {
             if ($f.FullName -match $GS_RegexTheseus) { continue }
             if ($f.Extension -eq '.zip') { foreach ($t in @((Test-Jar $f.FullName $false).Trouves)) { $n++; Add-Cheat Fichiers $t "Archive zip : $($f.Name)" $f.FullName (' | ' + (Format-Date $f.LastWriteTime)) }; continue }
-            if ($f.Extension -eq '.ahk') { $n++; Add-Res Macros ORANGE "Script AutoHotkey récent : $($f.Name)" ('Peut faire du clic automatique : ouvrir le script avec le joueur | ' + (Format-Date $f.LastWriteTime)) $f.FullName; continue }
+            if ($f.Extension -eq '.ahk') { $n++; Test-ScriptAhk $f; continue }
             if ($f.Extension -ne '.jar' -and (Get-AuthenticodeSignature -LiteralPath $f.FullName).Status -eq 'Valid') { continue }
             if (Test-Fichier Fichiers $f.FullName 'Fichier trouvé :' '' (' | ' + (Format-Date $f.LastWriteTime))) { $n++ }
         }
@@ -926,6 +1170,8 @@ try {
     Invoke-ScanMods
     Invoke-ScanLogs
     Invoke-ScanProgrammes
+    Invoke-ScanMacros
+    Invoke-ScanSupprimes
     Invoke-ScanFichiers
     # Le jeu a-t-il ete ferme pendant le scan ?
     foreach ($id in $script:GS_JeuxPids) {
@@ -945,9 +1191,9 @@ try {
 $GS_Cats = [ordered]@{
     Resume = 'Résumé'; Cheats = 'Cheats identifiés'; Systeme = 'Système'; Traces = 'Effacement de traces'
     Jeu = 'Minecraft / injection'; Mods = 'Mods'; Logs = 'Logs du jeu'; Programmes = 'Programmes'
-    Macros = 'Macros / autoclick'; Usb = 'USB'; Fichiers = 'Fichiers / corbeille'
+    Macros = 'Macros / autoclick'; Supprimes = 'Fichiers supprimés'; Usb = 'USB'; Fichiers = 'Fichiers / corbeille'
 }
-$GS_Icones = @{ Resume = 0xE80F; Cheats = 0xEA18; Systeme = 0xE770; Traces = 0xE74D; Jeu = 0xE7FC; Mods = 0xE7B8; Logs = 0xE8A5; Programmes = 0xE71D; Macros = 0xE962; Usb = 0xE88E; Fichiers = 0xE8B7 }
+$GS_Icones = @{ Resume = 0xE80F; Cheats = 0xEA18; Systeme = 0xE770; Traces = 0xE74D; Jeu = 0xE7FC; Mods = 0xE7B8; Logs = 0xE8A5; Programmes = 0xE71D; Macros = 0xE962; Supprimes = 0xE81C; Usb = 0xE88E; Fichiers = 0xE8B7 }
 $GS_Rang = @{ ROUGE = 0; ORANGE = 1; INFO = 2; OK = 3 }
 $GS_Couleurs = @{ ROUGE = '#FF5A5F'; ORANGE = '#FFB020'; OK = '#3DD68C'; INFO = '#8A8174' }
 $GS_Fonds = @{ ROUGE = '#2EFF5A5F'; ORANGE = '#2EFFB020'; OK = '#263DD68C'; INFO = '#1FFFFFFF' }
@@ -1137,7 +1383,7 @@ $GS_Xaml = @'
                   <TextBlock Text="LECTURE SEULE" Foreground="#3DD68C" FontSize="11" FontWeight="Bold" Margin="8,0,0,0"/>
                 </StackPanel>
                 <TextBlock TextWrapping="Wrap" Foreground="#9FB5A6" FontSize="11.5" Margin="0,6,0,0"
-                           Text="Rien n'est modifié, installé ni supprimé. Seul le rapport du scan est envoyé, uniquement dans ton salon SS. L'antivirus n'est pas touché."/>
+                           Text="Rien n'est modifié, installé ni supprimé. Seuls le rapport (dans ton salon SS) et les empreintes des mods (à Modrinth) sont envoyés. L'antivirus n'est pas touché."/>
               </StackPanel>
             </Border>
             <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">

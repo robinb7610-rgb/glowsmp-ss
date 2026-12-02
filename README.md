@@ -20,6 +20,6 @@ Il **regarde** seulement : mods, mémoire du jeu, programmes lancés, clés USB,
 Il reconnaît plus de 100 cheats par leur nom (clients, cheats injectables, autoclickers, nettoyeurs de traces).
 
 Il ne modifie, ne supprime et n'installe **rien**. Il ne lit ni mots de passe, ni comptes, ni cookies.
-Il ne touche **pas** à l'antivirus. Il n'envoie **que le rapport du scan**, et seulement dans le salon SS du joueur.
+Il ne touche **pas** à l'antivirus. Il n'envoie **que le rapport du scan** (seulement dans le salon SS du joueur) et les **empreintes des mods** à Modrinth, pour vérifier qu'ils sont officiels.
 
 Le code est lisible ici même : [GlowSS.ps1](GlowSS.ps1).
