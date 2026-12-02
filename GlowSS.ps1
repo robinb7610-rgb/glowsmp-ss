@@ -16,7 +16,7 @@
 #  Garder ce fichier en UTF-8 SANS BOM (un BOM casse "irm | iex").
 # =====================================================================
 
-$GS_Version = '2.3'
+$GS_Version = '2.4'
 # Adresse "raw" GitHub de ce fichier : sert a se relancer tout seul en administrateur.
 $GS_Url = 'https://raw.githubusercontent.com/robinb7610-rgb/glowsmp-ss/main/GlowSS.ps1'
 # Code unique donne par le bot Discord (/ss) dans la commande : $GlowCode='...'; irm ... | iex
@@ -445,6 +445,13 @@ foreach ($s in $GS_Sigs) {
 }
 foreach ($w in $GS_MemStructure) { $GS_MotifsJeu.Add($w); $GS_InfosJeu.Add([pscustomobject]@{ Genre = 'struct'; Sig = $null }) }
 foreach ($w in $GS_MemMots) { $GS_MotifsJeu.Add($w); $GS_InfosJeu.Add([pscustomobject]@{ Genre = 'mot'; Sig = $null }) }
+# Sites des cheats (tires des traces de la base) : pour reconnaitre d'ou vient un fichier telecharge
+$GS_Domaines = @{}
+foreach ($s in $GS_Sigs) {
+    foreach ($m in $s.Motifs) {
+        if ($m -match '^(?:www\.|online\.|api\.)?((?:[a-z0-9-]+\.)+(?:gg|vip|es|rip|wtf|com|net|org|cc|dev|xyz|club|lol|win|pw|codes))(?:[/:]|$)' -and $Matches[1] -notmatch '^(discord\.gg|github\.com)$') { $GS_Domaines[$Matches[1].ToLower()] = $s }
+    }
+}
 $GS_ChTout = [GlowChercheur]::new([string[]]$GS_MotifsTout)
 $GS_ChJeu  = [GlowChercheur]::new([string[]]$GS_MotifsJeu)
 
@@ -585,12 +592,12 @@ function Test-Fichier([string]$Cat, [string]$Chemin, [string]$Ou, [string]$NivDe
     $false
 }
 
-function Read-Log([string]$Chemin) {
+function Read-Log([string]$Chemin, [int]$Max = 20MB) {
     try {
         $fs = New-Object IO.FileStream($Chemin, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
         $st = $(if ($Chemin -match '\.gz$') { New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress) } else { $fs })
         $r = New-Object IO.StreamReader($st)
-        $buf = New-Object char[] (20MB); $n = $r.ReadBlock($buf, 0, $buf.Length); $r.Dispose(); $fs.Dispose()
+        $buf = New-Object char[] ($Max); $n = $r.ReadBlock($buf, 0, $buf.Length); $r.Dispose(); $fs.Dispose()
         return [string]::new($buf, 0, $n)
     } catch { return '' }
 }
@@ -921,6 +928,21 @@ function Invoke-ScanLogs {
         }
     }
     if (-not $n) { Add-Res Logs OK 'Logs du jeu : rien de suspect' "$(@($script:GS_DossiersJeu).Count) dossier(s) de jeu, logs des 7 derniers jours (hors chat)." }
+
+    # Tous les comptes Minecraft qui ont joue sur ce PC ("Setting user: Pseudo" au debut de chaque log, tous launchers).
+    # Le bot les compare aux joueurs bannis (contournement de ban) et aux comptes lies a d'autres membres.
+    # Seuls les pseudos sont lus : jamais les fichiers de comptes des launchers (qui contiennent les cles de connexion).
+    $comptes = @{}
+    $dossiersLogs = @($script:GS_DossiersJeu | ForEach-Object { Join-Path $_ 'logs' }) + "$env:USERPROFILE\.lunarclient\logs\game"
+    foreach ($l in @(Get-ChildItem -LiteralPath $dossiersLogs -File -Force | Where-Object { $_.Name -match '\.log(\.gz)?$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 400)) {
+        foreach ($m in [regex]::Matches((Read-Log $l.FullName 64KB), 'Setting user: (\w{3,16})')) {
+            $c = $m.Groups[1].Value
+            if (-not $comptes[$c.ToLower()]) { $comptes[$c.ToLower()] = [pscustomobject]@{ Nom = $c; Dernier = $l.LastWriteTime } }
+        }
+    }
+    $liste = @($comptes.Values | Sort-Object Dernier -Descending)
+    Set-Stat ComptesPc @($liste | ForEach-Object Nom)
+    if ($liste.Count) { Add-Res Jeu $(if ($liste.Count -gt 1) { 'ORANGE' } else { 'INFO' }) "Comptes Minecraft utilisés sur ce PC : $($liste.Count)" ((($liste | Select-Object -First 15) | ForEach-Object { "$($_.Nom) (" + (Format-Date $_.Dernier) + ')' }) -join ', ') }
 }
 
 function Invoke-ScanProgrammes {
@@ -1148,6 +1170,26 @@ function Invoke-ScanFichiers {
         }
     }
 
+    # Origine des telechargements : Windows note sur chaque fichier telecharge le site d'ou il vient (Zone.Identifier).
+    # Un fichier venu du site d'un cheat = preuve, meme s'il a ete renomme.
+    Set-Etape 92 'Origine des téléchargements...'
+    $origines = 0
+    foreach ($r in @($telech, [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments')) | Where-Object { $_ } | Sort-Object -Unique) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -Force | Where-Object { $_.Name -match '(?i)\.(jar|exe|dll|zip|rar|7z|msi|bat)$' } | Select-Object -First 1500)) {
+            $zone = @(Get-Content -LiteralPath $f.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+            if (-not $zone.Count) { continue }
+            $origines++
+            foreach ($u in @($zone | ForEach-Object { if ($_ -match '^(HostUrl|ReferrerUrl)=[a-z]+://([^/:?]+)') { $Matches[2].ToLower() } })) {
+                $dom = @($GS_Domaines.Keys | Where-Object { $u -eq $_ -or $u.EndsWith(".$_") } | Select-Object -First 1)
+                if (-not $dom.Count) { continue }
+                $s = $GS_Domaines[$dom[0]]
+                $n++; Add-Res (Get-CatSig $s Fichiers) $GS_TypeNiveau[$s.Type] "Téléchargé depuis le site de $($s.Nom) : $($f.Name)" ("Windows a noté que ce fichier vient de $u ($($GS_TypeTexte[$s.Type])) | téléchargé le " + (Format-Date $f.CreationTime)) $f.FullName $s.Nom
+                break
+            }
+        }
+    }
+    Add-Res Fichiers INFO "Origine des téléchargements : $origines fichier(s) vérifié(s)" 'Site d''origine noté par Windows, comparé aux sites des cheats connus.'
+
     # Corbeille
     foreach ($i in @((New-Object -ComObject Shell.Application).Namespace(10).Items())) {
         if ($i.Path -notmatch $GS_RegexExec) { continue }
@@ -1191,9 +1233,9 @@ try {
 $GS_Cats = [ordered]@{
     Resume = 'Résumé'; Cheats = 'Cheats identifiés'; Systeme = 'Système'; Traces = 'Effacement de traces'
     Jeu = 'Minecraft / injection'; Mods = 'Mods'; Logs = 'Logs du jeu'; Programmes = 'Programmes'
-    Macros = 'Macros / autoclick'; Supprimes = 'Fichiers supprimés'; Usb = 'USB'; Fichiers = 'Fichiers / corbeille'
+    Macros = 'Macros / autoclick'; Supprimes = 'Fichiers supprimés'; Usb = 'USB'; Fichiers = 'Fichiers / corbeille'; Surveillance = 'Surveillance en direct'
 }
-$GS_Icones = @{ Resume = 0xE80F; Cheats = 0xEA18; Systeme = 0xE770; Traces = 0xE74D; Jeu = 0xE7FC; Mods = 0xE7B8; Logs = 0xE8A5; Programmes = 0xE71D; Macros = 0xE962; Supprimes = 0xE81C; Usb = 0xE88E; Fichiers = 0xE8B7 }
+$GS_Icones = @{ Resume = 0xE80F; Cheats = 0xEA18; Systeme = 0xE770; Traces = 0xE74D; Jeu = 0xE7FC; Mods = 0xE7B8; Logs = 0xE8A5; Programmes = 0xE71D; Macros = 0xE962; Supprimes = 0xE81C; Usb = 0xE88E; Fichiers = 0xE8B7; Surveillance = 0xE890 }
 $GS_Rang = @{ ROUGE = 0; ORANGE = 1; INFO = 2; OK = 3 }
 $GS_Couleurs = @{ ROUGE = '#FF5A5F'; ORANGE = '#FFB020'; OK = '#3DD68C'; INFO = '#8A8174' }
 $GS_Fonds = @{ ROUGE = '#2EFF5A5F'; ORANGE = '#2EFFB020'; OK = '#263DD68C'; INFO = '#1FFFFFFF' }
@@ -1717,9 +1759,11 @@ function Start-ScanUi {
     foreach ($b in 'BtnCopier', 'BtnOuvrir', 'BtnRelancer') { $ui[$b].IsEnabled = $false }
     Set-Verdict 'SCAN EN COURS' '#FFD54A' 0xE721 'Garde Minecraft ouvert pendant tout le scan.'
     $ui.TxtPied.Text = ''
-    # Annonce le lancement dans le salon SS : le premier lancement reserve le code (un 2e serait refuse par le bot)
+    # Annonce le lancement dans le salon SS : le premier lancement reserve le code (un 2e serait refuse par le bot).
+    # Le salon ne voit que l'empreinte (run) d'une cle secrete : seul ce scan peut prouver qu'il envoie le vrai rapport.
     if ($script:GS_Webhook) {
-        $script:GS_Run = [guid]::NewGuid().ToString('N').Substring(0, 12)
+        $script:GS_Cle = [guid]::NewGuid().ToString('N')
+        $script:GS_Run = -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($script:GS_Cle)) | Select-Object -First 8 | ForEach-Object { $_.ToString('x2') })
         $depart = [ordered]@{ username = 'Glow SMP SS'; content = "Scan lancé · run:$($script:GS_Run)"; allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
         try { [void](Invoke-RestMethod $script:GS_Webhook -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($depart)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 20 -ErrorAction Stop) }
         catch {
@@ -1748,6 +1792,7 @@ function Send-Rapport {
         rouge = @($script:GS_Tous | Where-Object Niveau -eq 'ROUGE').Count; orange = @($script:GS_Tous | Where-Object Niveau -eq 'ORANGE').Count
         admin = [bool]$st.Admin; jeu = "$($st.Jeu)"; pc = "$env:COMPUTERNAME / $env:USERNAME"; duree = [int]((Get-Date) - $script:GS_Debut).TotalSeconds
         run = $script:GS_Run; jeuOuvert = [bool]$st.JeuDebut
+        comptesPc = @($st.ComptesPc | Where-Object { $_ })
         # age du jeu mesure maintenant, sur ce PC : le bot en deduit l'heure de demarrage sans dependre de l'horloge du joueur
         jeuDepuisSec = $(if ($st.JeuDebut) { [int]((Get-Date) - $st.JeuDebut).TotalSeconds } else { $null })
         comptes = @($st.Comptes | Where-Object { $_ } | ForEach-Object { [ordered]@{ nom = $_.nom; uuid = $_.uuid } })
@@ -1767,7 +1812,7 @@ function Send-Rapport {
         $c
     }
     $mp = New-Object System.Net.Http.MultipartFormDataContent
-    $payload = [ordered]@{ username = 'Glow SMP SS'; content = "Rapport du scan : **$($script:GS_Verdict)** · run:$($script:GS_Run)"; allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+    $payload = [ordered]@{ username = 'Glow SMP SS'; content = "Rapport du scan : **$($script:GS_Verdict)** · cle:$($script:GS_Cle)"; allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
     $mp.Add((New-Object System.Net.Http.StringContent($payload, [Text.Encoding]::UTF8, 'application/json')), 'payload_json')
     $mp.Add((& $fichier (Get-Rapport) 'text/plain'), 'files[0]', 'rapport.txt')
     $mp.Add((& $fichier ($resume | ConvertTo-Json -Depth 5) 'application/json'), 'files[1]', 'resultat.json')
@@ -1779,7 +1824,7 @@ function Invoke-Tick {
     $ui = $script:GS_UI; $sync = $script:GS_Sync
     if ($script:GS_Envoi -and $script:GS_Envoi.IsCompleted) {
         $t = $script:GS_Envoi; $script:GS_Envoi = $null; $script:GS_Timer.Stop()
-        if ($t.Status -eq 'RanToCompletion' -and $t.Result.IsSuccessStatusCode) { $ui.TxtPied.Text = 'Rapport envoyé au staff Glow SMP (ton salon SS). Tu peux fermer cette fenêtre.'; $ui.TxtPied.Foreground = '#5BE3A0' }
+        if ($t.Status -eq 'RanToCompletion' -and $t.Result.IsSuccessStatusCode) { $ui.TxtPied.Text = 'Rapport envoyé au staff Glow SMP (ton salon SS). Surveillance en direct : garde cette fenêtre ouverte.'; $ui.TxtPied.Foreground = '#5BE3A0'; Start-Surveillance }
         else {
             $err = $(if ($t.Status -eq 'RanToCompletion') { "erreur $([int]$t.Result.StatusCode) (code déjà utilisé ou expiré ?)" } else { $t.Exception.InnerException.Message })
             $ui.TxtPied.Text = "Rapport NON envoyé : $err. Clique sur « Copier pour analyse » et colle-le dans ton salon SS."; $ui.TxtPied.Foreground = '#FF7A7E'
@@ -1811,6 +1856,100 @@ function Invoke-Tick {
         # le minuteur continue tant que l'envoi au salon SS n'est pas termine
         if ($script:GS_Webhook) { try { Send-Rapport } catch { $script:GS_Timer.Stop(); $ui.TxtPied.Text = "Rapport NON envoyé : $($_.Exception.Message)" } }
         else { $script:GS_Timer.Stop() }
+    }
+}
+
+# ───────────────────────── Surveillance en direct (apres le rapport) ─────────────────────────
+# Pendant que le staff parle au joueur, la fenetre surveille toutes les 3 s : cle USB branchee / retiree,
+# programme lance (cheat reconnu par son contenu), DLL injectee dans le jeu, Minecraft ferme.
+# Chaque evenement s'affiche ici ET part dans le salon SS. 15 minutes maximum, ou jusqu'a la fermeture de la fenetre.
+
+function Send-Evenement([string]$Type, [string]$Texte) {
+    if (-not $script:GS_Webhook) { return }
+    if (-not $script:GS_Http) { Add-Type -AssemblyName System.Net.Http; $script:GS_Http = New-Object System.Net.Http.HttpClient }
+    $json = [ordered]@{ username = 'Glow SMP SS'; content = "📡 $Texte · surv:$Type · cle:$($script:GS_Cle)"; allowed_mentions = @{ parse = @() } } | ConvertTo-Json -Compress
+    [void]$script:GS_Http.PostAsync($script:GS_Webhook, (New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')))
+}
+
+function Add-Evenement([string]$Type, [string]$Niveau, [string]$Titre, [string]$Chemin = '', [string]$Cheat = '') {
+    Add-Ligne ([pscustomobject]@{ Cat = 'Surveillance'; Niveau = $Niveau; Titre = $Titre; Detail = ('à ' + ('{0:HH:mm:ss}' -f (Get-Date))); Chemin = $Chemin; Cheat = $Cheat })
+    $script:GS_Force = $true
+    Update-Interface
+    if ($Niveau -ne 'INFO' -or $Type -in 'debut', 'fin') { Send-Evenement $Type ($Titre + $(if ($Chemin) { " ($Chemin)" })) }
+}
+
+function Get-UsbBranchees {
+    $u = @{}
+    foreach ($d in @(Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' -or $_.PNPDeviceID -like 'USBSTOR*' })) { $u[$d.PNPDeviceID] = $d.Model }
+    $u
+}
+
+function Start-Surveillance {
+    $jeux = @(Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'" | Where-Object { $_.CommandLine -match $GS_RegexJeu } | ForEach-Object ProcessId)
+    $v = @{ Fin = (Get-Date).AddMinutes(15); Usb = (Get-UsbBranchees); Pids = @{}; Jeux = $jeux; Dlls = @{} }
+    foreach ($p in @(Get-Process)) { $v.Pids[$p.Id] = 1 }
+    foreach ($id in $jeux) { $v.Dlls[$id] = @{}; foreach ($m in @((Get-Process -Id $id).Modules)) { $v.Dlls[$id][$m.FileName] = 1 } }
+    $script:GS_Surv = $v
+    $script:GS_TimerSurv = New-Object Windows.Threading.DispatcherTimer
+    $script:GS_TimerSurv.Interval = [TimeSpan]::FromSeconds(3)
+    $script:GS_TimerSurv.Add_Tick({ try { Invoke-Surveillance } catch { } })
+    $script:GS_TimerSurv.Start()
+    $script:GS_UI.TxtStatut.Text = 'Surveillance en direct : garde cette fenêtre ouverte pendant le screenshare (15 min max).'
+    Add-Evenement 'debut' INFO 'Surveillance en direct démarrée' '' ''
+}
+
+function Stop-Surveillance([string]$Raison, [bool]$Attendre = $false) {
+    if (-not $script:GS_Surv) { return }
+    $script:GS_Surv = $null
+    $script:GS_TimerSurv.Stop()
+    Send-Evenement 'fin' "Surveillance terminée : $Raison"
+    if ($Attendre) { Start-Sleep -Milliseconds 800 } # fenetre qui se ferme : laisser partir le message
+    $script:GS_UI.TxtStatut.Text = "Surveillance terminée : $Raison"
+}
+
+function Invoke-Surveillance {
+    $v = $script:GS_Surv
+    if (-not $v) { return }
+    if ((Get-Date) -gt $v.Fin) { Stop-Surveillance '15 minutes écoulées.'; return }
+    $GS_ChronoFichiers.Restart() # analyse du contenu des nouveaux programmes (limite de temps du moteur)
+
+    # Cles USB
+    $usb = Get-UsbBranchees
+    foreach ($k in @($usb.Keys)) { if (-not $v.Usb.ContainsKey($k)) { Add-Evenement 'usb-branche' ORANGE "Clé USB branchée pendant le SS : $($usb[$k])" } }
+    foreach ($k in @($v.Usb.Keys)) { if (-not $usb.ContainsKey($k)) { Add-Evenement 'usb-retire' ROUGE "Clé USB retirée pendant le SS : $($v.Usb[$k])" } }
+    $v.Usb = $usb
+
+    # Minecraft ferme
+    foreach ($id in @($v.Jeux)) {
+        if (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) { Add-Evenement 'jeu-ferme' ROUGE "Minecraft fermé pendant le SS (PID $id)"; $v.Jeux = @($v.Jeux | Where-Object { $_ -ne $id }) }
+    }
+
+    # DLL injectees dans le jeu pendant le SS
+    foreach ($id in @($v.Jeux)) {
+        foreach ($m in @((Get-Process -Id $id -ErrorAction SilentlyContinue).Modules)) {
+            if (-not $m.FileName -or $v.Dlls[$id].ContainsKey($m.FileName)) { continue }
+            $v.Dlls[$id][$m.FileName] = 1
+            if ($m.FileName.StartsWith($env:windir, 'OrdinalIgnoreCase') -or $m.FileName -match $GS_RegexDllOk) { continue }
+            $tr = @(Find-CheatFichier $m.FileName)
+            if ($tr.Count) { Add-Evenement 'cheat' ROUGE "$($tr[0].Sig.Nom) injecté dans le jeu pendant le SS : $($m.ModuleName)" $m.FileName $tr[0].Sig.Nom }
+            elseif ((Get-AuthenticodeSignature -LiteralPath $m.FileName).Status -ne 'Valid') { Add-Evenement 'injection' ROUGE "DLL injectée dans le jeu pendant le SS : $($m.ModuleName)" $m.FileName }
+        }
+    }
+
+    # Programmes lances pendant le SS
+    foreach ($p in @(Get-Process)) {
+        if ($v.Pids.ContainsKey($p.Id)) { continue }
+        $v.Pids[$p.Id] = 1
+        $x = $p.Path
+        if (-not $x) { $x = (Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)").ExecutablePath } # programme tout juste lance : chemin pas encore visible autrement
+        if (-not $x -or $x -match $GS_DossierSysteme) { continue }
+        $tr = @(Find-CheatFichier $x)
+        $s = Find-CheatNom $p.Name
+        $amovible = $x.Length -ge 2 -and ([IO.DriveInfo]::new($x.Substring(0, 2))).DriveType -eq 'Removable'
+        if ($tr.Count) { Add-Evenement 'cheat' ROUGE "$($tr[0].Sig.Nom) lancé pendant le SS : $($p.Name)" $x $tr[0].Sig.Nom }
+        elseif ($amovible) { Add-Evenement 'programme' ROUGE "Programme lancé depuis une clé USB pendant le SS : $($p.Name)" $x }
+        elseif ($s) { Add-Evenement 'programme' ORANGE "Programme au nom de $($s.Nom) lancé pendant le SS : $($p.Name)" $x "$($s.Nom) (nom)" }
+        elseif ((Get-AuthenticodeSignature -LiteralPath $x).Status -ne 'Valid') { Add-Evenement 'programme' ORANGE "Programme non signé lancé pendant le SS : $($p.Name)" $x }
     }
 }
 
@@ -1860,7 +1999,7 @@ function Start-Interface {
     $ui.BtnOuvrir.Add_Click({ if ($script:GS_Rapport -and (Test-Path -LiteralPath $script:GS_Rapport)) { Start-Process notepad.exe -ArgumentList ('"' + $script:GS_Rapport + '"') } })
     $ui.BtnRelancer.Add_Click({ Start-ScanUi })
     $win.Add_ContentRendered({ $this.Topmost = $true; $this.Activate(); $this.Topmost = $false; Start-ScanUi })
-    $win.Add_Closing({ $script:GS_Timer.Stop(); if (-not $script:GS_Fini -and $script:GS_Ps) { try { [void]$script:GS_Ps.BeginStop($null, $null) } catch { } } })
+    $win.Add_Closing({ $script:GS_Timer.Stop(); Stop-Surveillance 'Fenêtre fermée par le joueur.' $true; if (-not $script:GS_Fini -and $script:GS_Ps) { try { [void]$script:GS_Ps.BeginStop($null, $null) } catch { } } })
     [void]$win.ShowDialog()
 }
 
@@ -1911,6 +2050,8 @@ function Test-CodeSS {
 }
 
 if ((Test-CodeSS) -and -not (Start-EnAdmin)) {
+    # Signatures du moteur aussi dans la fenetre : pour reconnaitre un cheat lance pendant la surveillance
+    . ([scriptblock]::Create(($GS_CodeScan.ToString() -split '#  Lancement du scan')[0]))
     try { Start-Interface }
     catch {
         Write-Host "Fenetre impossible ($($_.Exception.Message)) : resultats dans la console." -ForegroundColor Yellow

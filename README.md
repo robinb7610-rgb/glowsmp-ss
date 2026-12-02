@@ -16,7 +16,9 @@ Le code ne marche **qu'une fois** et expire après 30 minutes : sans code valide
 
 ## Ce que fait l'outil
 
-Il **regarde** seulement : mods, mémoire du jeu, programmes lancés, clés USB, logs, fichiers récents.
+Il **regarde** seulement : mods, mémoire du jeu, programmes lancés, clés USB, logs, fichiers récents et supprimés,
+macros des souris, site d'origine des fichiers téléchargés, pseudos des comptes Minecraft utilisés sur le PC.
+Après le rapport, la fenêtre surveille en direct (clé USB, programme lancé, injection, jeu fermé) pendant 15 minutes au maximum.
 Il reconnaît plus de 100 cheats par leur nom (clients, cheats injectables, autoclickers, nettoyeurs de traces).
 
 Il ne modifie, ne supprime et n'installe **rien**. Il ne lit ni mots de passe, ni comptes, ni cookies.
