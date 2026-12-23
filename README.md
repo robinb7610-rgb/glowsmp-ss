@@ -10,9 +10,10 @@ Outil de screenshare anti-cheat du serveur Minecraft **Glow SMP**.
    $GlowCode='…'; irm 'https://raw.githubusercontent.com/robinb7610-rgb/glowsmp-ss/main/GlowSS.ps1' | iex
    ```
 3. Le joueur garde Minecraft ouvert, colle la commande dans PowerShell et clique **Oui** quand Windows demande les droits administrateur.
-4. Le rapport arrive tout seul dans le salon et le bot annonce le verdict.
+4. Le scan dure en général moins d'une minute (plus sur un PC lent) : son avancement s'affiche en direct dans le salon.
+5. Le rapport arrive tout seul dans le salon et le bot annonce le verdict.
 
-Le code ne marche **qu'une fois** et expire après 30 minutes : sans code valide, le scan ne démarre pas.
+Le code ne marche **qu'une fois** et expire après 10 minutes : sans code valide, le scan ne démarre pas.
 
 ## Ce que fait l'outil
 
