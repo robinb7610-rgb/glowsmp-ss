@@ -16,7 +16,7 @@
 #  Garder ce fichier en UTF-8 SANS BOM (un BOM casse "irm | iex").
 # =====================================================================
 
-$GS_Version = '3.0'
+$GS_Version = '3.1'
 # Adresse "raw" GitHub de ce fichier : sert a se relancer tout seul en administrateur.
 $GS_Url = 'https://raw.githubusercontent.com/robinb7610-rgb/glowsmp-ss/main/GlowSS.ps1'
 # Code unique donne par le bot Discord (/ss) dans la commande : $GlowCode='...'; irm ... | iex
@@ -1029,7 +1029,12 @@ function Invoke-ScanTraces {
         $wipe = '(?i)wevtutil\s+(cl|clear-log)|Clear-EventLog|fsutil\s+usn\s+deletejournal|vssadmin\s+delete|Remove-Item.*(Prefetch|\.pf\b|\\Recent|Recycle)|\bdel\b.*(Prefetch|\.pf\b)|Stop-Service.*(SysMain|PcaSvc|DPS|EventLog|bam)|\bsc(\.exe)?\s+(stop|config)\s+(SysMain|PcaSvc|DPS|EventLog|bam)'
         $l = @($txt -split '\r?\n' -match $wipe | ForEach-Object { $_.Trim() } | Select-Object -Last 5)
         if ($l.Count) { $n++; Add-Res Traces ROUGE 'Commandes d''effacement de traces tapées dans PowerShell' ($l -join '  ||  ') $hist }
-        foreach ($t in @(Get-Trouves ($GS_ChTout.Texte($txt)) $GS_InfosTout $GS_MotifsTout)) { $n++; Add-Cheat Traces $t 'mentionné dans l''historique PowerShell' $hist }
+        # Un cheat juste cité dans une commande ne prouve pas qu'il est installé : « (nom) » = à vérifier, jamais de ban automatique
+        foreach ($t in @(Get-Trouves ($GS_ChTout.Texte($txt)) $GS_InfosTout $GS_MotifsTout)) {
+            $n++; $motifs = $t.Bruts
+            $cmd = @($txt -split '\r?\n' | Where-Object { $x = $_; @($motifs | Where-Object { $x.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count } | Select-Object -Last 2 | ForEach-Object { $x = $_.Trim(); if ($x.Length -gt 160) { $x.Substring(0, 160) + '...' } else { $x } })
+            Add-Res (Get-CatSig $t.Sig Traces) ORANGE 'Cité dans l''historique PowerShell' ("$($t.Sig.Nom) ($($GS_TypeTexte[$t.Sig.Type])) : juste une commande tapée, pas la preuve qu'il est installé. Commande : " + ($cmd -join '  ||  ')) $hist "$($t.Sig.Nom) (nom)"
+        }
     }
     if (-not $n) { Add-Res Traces OK 'Aucune trace d''effacement' 'Services, journaux, Prefetch, fichiers récents, corbeille et historique PowerShell normaux.' }
 }
